@@ -1,0 +1,65 @@
+# Environment variables and credentials
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.p12
+*.pfx
+credentials.json
+secrets.json
+secrets.yaml
+secrets.yml
+credentials/
+secrets/
+.netrc
+.git-credentials
+.ssh/
+
+# Python cache
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+
+# Python and Conda environments
+.venv/
+venv/
+env/
+.conda/
+
+# Jupyter Notebook temporary files
+.ipynb_checkpoints/
+
+# Machine learning model checkpoints
+*.pt
+*.pth
+*.ckpt
+*.h5
+*.onnx
+checkpoints/
+
+# Datasets and simulation outputs
+data/
+datasets/
+*.npy
+*.npz
+*.pkl
+
+# Training results
+logs/
+runs/
+outputs/
+results/
+wandb/
+mlruns/
+tensorboard/
+
+# IDE settings
+.vscode/
+.idea/
+
+# Temporary files
+*.log
+*.tmp
+.DS_Store

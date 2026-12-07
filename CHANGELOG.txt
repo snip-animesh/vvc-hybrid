@@ -1,0 +1,174 @@
+VVC-HYBRID PROJECT — CHANGELOG
+Team: Animesh Sarkar Tusher (environment side), Lu Sun (learning side)
+Project folder: /home/npg3/vvc-hybrid
+Python environment: conda activate vvc-rl
+
+RULES
+- Add one line for every change to a SHARED file (common/spec.py, common/agent_api.py,
+  configs/base.yaml) and for every milestone (setup, freeze, snapshot, experiment batch).
+- Format: DATE | WHO | FILE(S) | WHAT CHANGED (and why, if not obvious)
+- Newest entries go at the bottom.
+- Shared files are changed only after both of us agree.
+
+------------------------------------------------------------------------------------------
+2026-11-20 | Animesh | (setup) | Created project folder /home/npg3/vvc-hybrid on the lab server
+                                  (4x RTX 2080 Ti, driver 550, CUDA 12.4).
+2026-11-20 | Animesh | RL_VVC_dataset/ | Downloaded original repo (github.com/yg-smile/RL_VVC_dataset),
+                                  pulled the Git LFS data and unzipped data/processed.zip.
+2026-11-20 | Animesh | env/ | Created Python 3.11 environment: PyTorch 2.6.0 (cu124, GPU tested),
+                                  OpenDSSDirect.py 0.9.4, Gymnasium, numpy, pandas, matplotlib,
+                                  pyyaml, tqdm, pvlib, pytest. Versions saved in requirements.txt.
+2026-11-20 | Animesh | (test) | OpenDSS solves the IEEE 13-bus feeder (converged: True).
+2026-11-20 | Animesh | (layout) | Created folders common, configs, envs, baselines, agents, plots,
+                                  tests, data, results, logs, snapshots, and all empty code files.
+2026-11-20 | Animesh | envs/, data/ | Copied dss_13, dss_123, env_utils.py into envs/ and
+                                  data/processed into data/ from RL_VVC_dataset.
+2026-11-20 | Animesh | configs/base.yaml | First version with ASSUMED cost values (USD) and default
+                                  hyper-parameters for PPO, SAC and DQN. c_sw = 37.5 and c_v = 187.5
+                                  keep the repo's relative weights; c_deg = 0.05 from replacement cost
+                                  / lifetime throughput. To be replaced with sourced values by Nov 25.
+2026-11-20 | Animesh | env -> vvc-rl | Renamed the Python environment to vvc-rl (GPU re-tested: True).
+                                  Activate with: conda activate vvc-rl. Run tests with: python -m pytest
+
+
+---------------------------------------------------------------------------------------------------------------
+
+2026-11-20 | Animesh | common/__init__.py | Added one comment line: "# shared contract: spec.py and agent_api.py". No code.
+2026-11-20 | Animesh | common/spec.py | First version of the shared contract: time/episode constants, 3 objectives
+                                  (cost, switch, volt), tap constants, device names for 13- and 123-bus,
+                                  action format, VVCSpec, observation order, info keys, results format,
+                                  and check helpers. Self-test passed (python -m common.spec).
+                                  To be reviewed with Lu before freezing.
+
+2026-11-25 | Animesh | common/agent_api.py | First version of the agent interface: BaseAgent (6 functions),
+                                  NonLearningAgent, RandomAgent, bootstrap_mask, resolve_device,
+                                  set_global_seed, smoke_test_agent. Self-test passed. 
+
+
+
+2026-11-28 | Animesh | envs/devices.py, envs/profiles.py, envs/vvc_der_env.py | First working environment (13 and 123-bus):
+                                  DERs added (13-bus PV 1000 kW), solar from PVGIS, Gymnasium 5-tuple,
+                                  reward (1) with r_vec, built-in control mode, loss-only mode. Self-test passed.
+
+2026-11-28 | Animesh | envs/__init__.py, baselines/rule_based.py | make_env / make_env_for_method (rule -> built-in
+                                  control, *_loss -> loss-only reward); rule-based policy (OpenDSS controllers, PV all
+                                  available, battery 00-06 charge / 16-21 discharge, diesel off). Self-tests passed.
+                                  Lu: mock env must be class MockVVCEnv(feeder, split, cfg).
+
+
+2026-11-29 | Animesh | agents/dqn_multihead.py, tests/test_env.py, plots/test_figures.py | Multi-head DQN baseline
+                                  (7 levels per continuous set-point, additive Q, repo target); 14 env tests (pass);
+                                  test-day table + 5 figures, test_steps.csv row format (info_to_row). Self-tests passed.
+
+2026-11-29 | Animesh (for Lu) | envs/mock_env.py, plots/train_curves.py, tests/test_agents.py | Mock env with known best
+                                  action (same spec as real env); learning curves + log row format (episode_row, eval_row,
+                                  run_eval); agent tests (skip until HybridPPO / HybridSAC / make_agent exist). All pass.
+
+
+2026-11-29 | Animesh | (conventions for Lu) | Naming and interface rules Lu's code must follow:
+                                  1. Classes and files:
+                                       agents/ppo_hybrid.py  -> class HybridPPO(BaseAgent)
+                                       agents/sac_hybrid.py  -> class HybridSAC(BaseAgent)
+                                       envs/mock_env.py      -> class MockVVCEnv   (already written)
+                                     Constructor of every agent: __init__(self, spec, cfg, seed),
+                                     calling super().__init__(spec, cfg, seed) first.
+                                  2. Method names (folder names in results/ use exactly these):
+                                       rule, dqn, ppo_multi, ppo_single, ppo_noscale,
+                                       sac_multi, sac_single, sac_noscale
+                                       + suffix _loss (loss-only ablation), _w3-<value> (weight sweep)
+                                     One class per algorithm; the variant is read from
+                                     cfg["methods"][cfg["method"]] -> {algo, critic: multi|single, per_term_scale}.
+                                  3. agents/__init__.py: make_agent(method, spec, cfg, seed) -> agent;
+                                     sets cfg["method"] = method before creating it;
+                                     maps dqn -> MultiHeadDQN, rule -> RuleBasedPolicy,
+                                     ppo_* -> HybridPPO, sac_* -> HybridSAC.
+                                  4. train.py logs ONLY through plots/train_curves.py:
+                                     episode_row() -> train_log.csv, run_eval() -> eval_log.csv,
+                                     saved in results/<feeder>/<method>/seed<k>/ (with config.json, model.pt).
+                                  5. Learning test (tests/test_agents.py): if a correct PPO/SAC is slower,
+                                     raise its LEARN_STEPS; never lower LEARN_SHARE (0.8).
+
+---------------------------------------------------------------------------------------------------------------
+
+2026-11-30 | Lu | agents/networks.py | Hybrid actor (categorical heads + tanh-Gaussian; PPO state-independent
+                                  log_std, SAC state-dependent in [-5, 2]), MultiValueNet V(s) with n_obj or 1 heads,
+                                  additive SAC critic Q = sum_k Q_k(s, c)[d_k] (same assumption as DQN, exact
+                                  expectation over the discrete policy), TwinHybridQ. Self-test passed.
+
+2026-11-30 | Lu | agents/sac_hybrid.py, agents/networks.py | HybridSAC (sac_multi / sac_single / sac_noscale, + _w3-<v>):
+                                  additive twin Q; multi = 3 reward heads + 1 entropy head (soft backup only in the
+                                  entropy head, bonus counted once); single fits r_w = w . r_vec with standard soft
+                                  target; sigma_i = EMA of batch std of E_d[Q^(i)], floored at 0.01 * max sigma;
+                                  separate alpha_d / alpha_c. networks.py: method_options() parses _loss / _w3- suffixes.
+                                  Mock learning (6000 steps, need > -18.7): multi -0.89, single -7.66, noscale -7.37.
+
+2026-11-30 | Lu | agents/ppo_hybrid.py | HybridPPO (ppo_multi / ppo_single / ppo_noscale, + _w3-<v>): own actor
+                                  (state-independent log_std) + separate V critic (3 heads multi, 1 head single on
+                                  r_w = w . r_vec); GAE per head, bootstrap on truncated, cut on episode end;
+                                  multi: eq. (2) per-term standardisation over the rollout (std floored at 0.01 * max);
+                                  noscale: sum_i w_i A^(i) then standardised; single: standard PPO.
+                                  Mock learning (30000 steps, need > -18.7): multi -4.49, single -2.47, noscale -2.32.
+
+2026-11-30 | Lu | agents/__init__.py, train.py | make_agent(method, spec, cfg, seed) (sets cfg["method"], maps
+                                  rule/dqn/ppo_*/sac_* incl. _loss and _w3- suffixes; base_method() shared with
+                                  networks.py). train.py: one loop for all methods, logs via episode_row/run_eval,
+                                  eval at step 0 / every eval_every / end on 30 evenly spaced test days, model.pt,
+                                  config.json, update_log.csv (debug); rule = one evaluation (seed 0 only);
+                                  --jobs N runs seeds in parallel processes (GPU round robin); never overwrites
+                                  without --overwrite. Tested on mock and real 13-bus. GPU vs CPU: SAC update 35 vs
+                                  165 ms, PPO update 1.4 s vs 54 s -> keep train.device = cuda.
+
+
+---------------------------------------------------------------------------------------------------------------
+
+2026-12-01 | Lu | evaluate.py | Final test on ALL test days: per run folder reads config.json, make_agent + load model.pt
+                                  (rule: no model, tested even without a run folder), deterministic actions, writes
+                                  test_steps.csv (info_to_row) and test_summary.json (eval_row metrics + return/day,
+                                  n_days, model time). --method ... / --all, --seeds, --days n (quick check), --jobs N
+                                  (separate processes), --device (default cpu), --overwrite; runs without model.pt are
+                                  skipped. Checked: mock (sac/ppo) and real 13-bus (rule, dqn) -> plots.test_figures OK.
+
+2026-12-01 | Lu | train.py, evaluate.py | Logs, tags, re-runs: every log line starts with the time; per run train.log /
+                                  test.log (+ traceback on a crash), per command logs[/<tag>]/train_<method>_f<feeder>_s<seeds>.log
+                                  and test_<methods|all>_f<feeder>.log (no time in names). --tag <name> -> results/<tag>/,
+                                  logs/<tag>/ (e.g. pilot); --mock always uses tag "mock". Re-running the same method +
+                                  feeder + seed (+ tag) replaces it: old run folder / old test files deleted first,
+                                  --overwrite removed. Checked on mock.
+
+2026-12-01 | Lu | (to discuss with Animesh) | Pilot runs (results/pilot/, tag pilot) found 4 env/config issues; details,
+                                  evidence and proposed fixes in email_to_animesh.md. Lu did not change Animesh's files.
+                                  1. t = 0 switches: reset() starts each day at tap 16 / caps ON, the jump is counted
+                                     as switching (both feeders). Fix first.
+                                  2. base.yaml still ASSUMED: source the values and freeze.
+                                  3. No validation split: add "val" (env + val_frac); Lu then evaluates on val.
+                                  4. 123-bus: rule over-voltage 89% of steps, regulators hunt (144 switches/day).
+                                  Later: confirm new log files in spec.py section 11; env option term_scale for a
+                                  scale-invariance test; final experiment list (_loss, w3 values, 123-bus ablations).
+
+2026-12-01 | Lu | (pilot results) | results/pilot/13/, 1 seed, base.yaml as is (ASSUMED), 173 test days; figures in
+                                  results/pilot/figures/13/. Cost $/day | viol steps | switches/day | curtailed kWh/day:
+                                  rule 7875 | 30.3% | 29.2 | 0;  dqn 8343 | 34.8% | 13.4 | 163;
+                                  ppo_multi 8392 | 15.6% | 3.0 | 33;  sac_multi 8639 | 19.1% | 0.0 | 224.
+                                  Speed (300k steps, 4 runs at once): sac 155 min, ppo 38 min, dqn 42 min; CPU-bound.
+                                  Steps: SAC flat by ~30k, PPO by ~250k, DQN noisy after ~50k -> tentative 250k for all.
+                                  SAC sigma (cost/switch/volt) 7.5 / 0.19 / 0.28, none at the floor: reward_scale OK.
+                                  RL methods lower over-voltage by curtailing PV (cost above rule); sac keeps tap 16 and
+                                  caps ON all day, because of the t = 0 switch issue -> rerun the pilot after that fix.
+
+---------------------------------------------------------------------------------------------------------------
+
+2026-12-02 | Animesh | envs/vvc_der_env.py, envs/profiles.py, configs/base.yaml, tests/test_env.py | Pilot issues 1 and 3 fixed.
+                                  Issue 1: reset() starts each day from the taps/caps OpenDSS's own controllers choose at 00:00
+                                  (idle DERs); no more fake switching at t = 0. Issue 3: split_days -> (train, val, test);
+                                  val = every 6th of days 0-402 (68 days, all weekdays and months), train 335, test 173 unchanged;
+                                  env split "val"; base.yaml env.data.val_every = 6. 18 env tests pass.
+                                  Lu: train.py eval split -> "val". Pilot results are now outdated.
+2026-12-02 | Animesh (requested by Lu) | envs/mock_env.py | "val" split added: uses envs/profiles.split_days, so the mock env
+                                  has exactly the same train (335) / val (68) / test (173) days as the real env.
+
+2026-12-07 | Animesh | (full package check) | Whole project assembled and tested together (Lu's files as shared on 2026-12-02):
+                                  all self-tests pass; pytest tests/ 54 passed (+3 GPU-only skipped); learning checks on the mock env:
+                                  dqn -0.30, ppo_multi -3.98, sac_multi -0.77 (need > -18.7); train.py / evaluate.py / both plot scripts
+                                  run on mock and on the real 13-bus env; rule-based now 0 switches at t = 0 on every test day.
+                                  STILL OPEN (needs Lu's OK, then freeze base.yaml): c_deg 0.05 -> 0.02, eta_c/eta_d 0.95 -> 0.92,
+                                  w [1, 0.5, 1] -> [1, 1, 1]; Lu's train.py evaluation split "test" -> "val".

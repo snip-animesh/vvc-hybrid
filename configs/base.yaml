@@ -1,0 +1,99 @@
+# configs/base.yaml — shared file: change only together, log changes in CHANGELOG.txt
+# ASSUMED values: replace with sourced values by Nov 25, then freeze.
+#
+# HOW TO READ THIS FILE IN CODE (both of us):
+#   import yaml
+#   cfg = yaml.safe_load(open("configs/base.yaml"))
+#   then use, for example: cfg["env"]["cost"]["c_sw"]
+#
+# NOTE: write learning rates as 0.0003, not 3e-4.
+#       The YAML reader treats 3e-4 as text, not a number.
+
+# ---------------- Environment (Animesh) ----------------
+env:
+  feeder: "13"                    # "13" or "123"
+  reward_mode: cost               # cost = reward (1); loss = loss-only ablation
+  reward_scale: 100.0             # divides every reward term; tune in step I4
+  nonconverge_penalty: 10.0       # scaled penalty if the power flow fails
+
+  data:
+    load_file: data/processed/first_2897_ami_aggto_580.csv
+    solar_file: data/solar_london.csv
+    train_frac: 0.7               # days 0-402 train, 403-575 test
+    val_every: 6                  # NEW 2026-12-02: every 6th of days 0-402 -> validation (68 days),
+                                  #   the other 335 -> training; 0 = no validation set
+
+  price:                          # time-of-use grid price, $/kWh  (ASSUMED)
+    offpeak: {usd_per_kwh: 0.08, hours: [[0, 7], [23, 24]]}
+    peak:    {usd_per_kwh: 0.30, hours: [[16, 21]]}
+    mid:     {usd_per_kwh: 0.15}  # all other hours
+  export_paid: false              # power sent back to the grid earns nothing
+
+  cost:                           # (ASSUMED)
+    c_dg: 0.25                    # $/kWh diesel
+    c_curt: 0.05                  # $/kWh curtailed solar
+    c_deg: 0.05                   # $/kWh battery throughput (charge or discharge)
+    c_sw: 37.5                    # $ per tap/capacitor step change (repo-matched)
+    c_v: 187.5                    # $ per pu outside the +/-5% band, per node (repo-matched)
+    c_loss: 0.15                  # $/kWh, used only when reward_mode = loss
+
+  battery:
+    soc_init: 0.5
+    soc_min: 0.1
+    soc_max: 0.9
+    eta_c: 0.95
+    eta_d: 0.95
+
+# ---------------- Training (Lu) ----------------
+train:
+  device: cuda                    # or cpu, decided in step I3
+  total_steps: 100000             # same for every method; adjust in step I3
+  eval_every: 10000
+  eval_days: 30                   # fixed test days used during training
+  seeds: [0, 1, 2, 3, 4]
+  gamma: 0.95
+  w: [1.0, 0.5, 1.0]              # weights for (cost, switching, voltage)
+
+methods:                          # method name -> algorithm and critic type
+  ppo_multi:   {algo: ppo, critic: multi,  per_term_scale: true}
+  ppo_single:  {algo: ppo, critic: single, per_term_scale: false}
+  ppo_noscale: {algo: ppo, critic: multi,  per_term_scale: false}
+  sac_multi:   {algo: sac, critic: multi,  per_term_scale: true}
+  sac_single:  {algo: sac, critic: single, per_term_scale: false}
+  sac_noscale: {algo: sac, critic: multi,  per_term_scale: false}
+  dqn:         {algo: dqn}
+  rule:        {algo: rule}
+
+ppo:                              # Lu
+  hidden: [256, 256]
+  lr: 0.0003
+  rollout_steps: 2048
+  epochs: 10
+  minibatch: 256
+  clip: 0.2
+  gae_lambda: 0.95
+  ent_coef: 0.01
+  vf_coef: 0.5
+  max_grad_norm: 0.5
+
+sac:                              # Lu
+  hidden: [256, 256]
+  lr: 0.0003                      # actor, critics and temperatures
+  buffer_size: 100000
+  batch_size: 256
+  tau: 0.005
+  warmup_steps: 2000
+  updates_per_step: 1
+  target_entropy_disc_ratio: 0.5  # discrete target = 0.5 * log(n_k), summed over devices
+  sigma_ema: 0.99                 # running std for per-term Q scaling
+
+dqn:                              # Animesh
+  hidden: [120, 120]              # the repo's Q-network
+  lr: 0.0005
+  levels: 7                       # levels per continuous set-point
+  buffer_size: 100000
+  batch_size: 64
+  target_copy_steps: 500
+  eps_start: 1.0
+  eps_end: 0.02
+  eps_decay_steps: 20000
