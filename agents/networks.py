@@ -23,7 +23,8 @@ agents/sac_hybrid.py build their own copies (no weights are shared).
                   interactions with the state and with continuous actions are.
   TwinHybridQ     two HybridQNet (clipped double-Q of SAC).
 
-Shapes on the 13-bus feeder (spec.disc_dims = (33, 2, 2), cont_dim 4, obs_dim 15):
+Shapes on the 13-bus feeder (spec.disc_dims = (33, 2, 2), cont_dim 4, obs_dim 20;
+NEW 2026-12-07: obs_dim was 15 before the voltages were added):
     actor.dist(obs)       logits (B, 33) (B, 2) (B, 2); mean / log_std (B, 4)
     MultiValueNet(obs)    (B, 3)                        multi; (B, 1) single
     HybridQNet(obs, cont) [(B, 3, 33), (B, 3, 2), (B, 3, 2)]   (3 objectives x options)
@@ -70,7 +71,7 @@ def init_linear(layer: nn.Linear, gain: float) -> nn.Linear:
 
 
 def mlp(in_dim: int, hidden: Sequence[int]) -> Tuple[nn.Sequential, int]:
-    """ReLU trunk. Example: mlp(15, [256, 256]) -> (15 -> 256 -> 256, 256)."""
+    """ReLU trunk. Example: mlp(20, [256, 256]) -> (20 -> 256 -> 256, 256)."""
     layers, last = [], int(in_dim)
     for h in hidden:
         layers += [init_linear(nn.Linear(last, int(h)), HIDDEN_GAIN), nn.ReLU()]
@@ -204,7 +205,7 @@ class HybridActor(nn.Module):
     state_dependent_std = True  (SAC): log_std comes from the network and is
         squashed into [log_std_min, log_std_max] (starts near their middle, -1.5).
 
-    Example (13-bus, hidden [256, 256]): 15 -> 256 -> 256 -> logits 37 (33+2+2),
+    Example (13-bus, hidden [256, 256]): 20 -> 256 -> 256 -> logits 37 (33+2+2),
     mean 4, log_std 4.
     """
 
@@ -251,7 +252,7 @@ class HybridActor(nn.Module):
 # =============================================================================
 class MultiValueNet(nn.Module):
     """V(s) on a shared trunk, n_out heads (3 = per-term V^(i), 1 = single critic).
-    Example: MultiValueNet(15, 3)(obs) -> (B, 3)"""
+    Example: MultiValueNet(20, 3)(obs) -> (B, 3)"""
 
     def __init__(self, obs_dim: int, n_out: int, hidden: Sequence[int] = (256, 256)):
         super().__init__()

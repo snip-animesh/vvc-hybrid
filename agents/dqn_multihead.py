@@ -41,7 +41,7 @@ class MultiHeadQNet(nn.Module):
     """MLP trunk + one linear output per head.
 
     Example (13-bus, hidden = [120, 120]):
-        input  obs    : tensor (B, 15)
+        input  obs    : tensor (B, 20)          (NEW 2026-12-07: was 15 before the voltages were added)
         trunk         : 15 -> 120 -> 120   (ReLU)
         output layer  : 120 -> 59  (= 33 + 2 + 2 + 7 + 7 + 7 + 7), then split
         forward(obs)  : list of 7 tensors with shapes
@@ -133,7 +133,7 @@ class MultiHeadDQN(BaseAgent):
 
     # ---------------------------------------------------------------------- act
     def act(self, obs: np.ndarray, deterministic: bool = False) -> dict:
-        """Input : obs float32 (15,) on the 13-bus feeder
+        """Input : obs float32 (20,) on the 13-bus feeder (NEW 2026-12-07: was 15)
         Output: {"disc": int64 (3,), "cont": float32 (4,) on the level grid}
         Training (deterministic=False): with probability epsilon a random choice
         for every head, else the best option of every head.
@@ -150,7 +150,7 @@ class MultiHeadDQN(BaseAgent):
     # ------------------------------------------------------------------ observe
     def observe(self, obs, action, r, r_vec, next_obs, terminated, truncated, info) -> None:
         """Stores one transition in the replay buffer. Example of one stored row:
-            obs (15,), idx [20, 1, 0, 6, 3, 1, 0], r = -1.42, next_obs (15,),
+            obs (20,), idx [20, 1, 0, 6, 3, 1, 0], r = -1.42, next_obs (20,),
             mask = 1.0 (normal step or end of day) or 0.0 (power flow failed)"""
         idx = self._last_idx if self._last_idx is not None else self.action_to_idx(action)
         i = self.ptr
@@ -172,7 +172,7 @@ class MultiHeadDQN(BaseAgent):
     def update(self) -> dict:
         """One gradient step on a random batch.
         Shapes (13-bus, batch 64):
-            obs (64, 15), idx (64, 7), r (64,), next_obs (64, 15), mask (64,)
+            obs (64, 20), idx (64, 7), r (64,), next_obs (64, 20), mask (64,)
             Q(s, a)  = sum over the 7 heads of the chosen value       -> (64,)
             target y = r + gamma * mask * sum of the 7 head maxima     -> (64,)
             loss     = mean((Q - y)^2)                                 (as in the repo)

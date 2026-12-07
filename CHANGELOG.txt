@@ -172,3 +172,23 @@ RULES
                                   run on mock and on the real 13-bus env; rule-based now 0 switches at t = 0 on every test day.
                                   STILL OPEN (needs Lu's OK, then freeze base.yaml): c_deg 0.05 -> 0.02, eta_c/eta_d 0.95 -> 0.92,
                                   w [1, 0.5, 1] -> [1, 1, 1]; Lu's train.py evaluation split "test" -> "val".
+
+2026-12-07 | Animesh (Lu's batch-2 proposal of 2026-12-06, rebuilt on the 2026-12-07 package after the server folder
+                                  was lost; Lu's patch file itself was NOT applied) | configs/base.yaml, common/spec.py,
+                                  envs/vvc_der_env.py, tests/test_env.py, agents/dqn_multihead.py (comments) and, for Lu to
+                                  confirm: envs/mock_env.py, train.py, agents/networks.py (comments), tests/test_agents.py (comment).
+                                  (a) train.gamma 0.95 -> 0.99 (all learning methods, DQN included).
+                                  (b) Observation + previous step's voltages, scaled (v - 1) / 0.05, appended at the END
+                                      (indexes of the old entries unchanged): v_min_prev, v_max_prev, then the voltage at each
+                                      controller's sensor node (found from OpenDSS: regulated winding / CapControl MonitoredObj +
+                                      MonitoredTerm, PTphase; MAX/MIN/AVG refused). 13-bus rg60.1, 692.1, 684.3; 123-bus 150r.1,
+                                      9r.1, 25r.1, 25r.3, 160r.1, 82.1, 87.1, 89.2, 91.3 (same as Lu found). Reset: 00:00 power
+                                      flow (fallback 1.0 pu); failed flow keeps the last values. obs 13-bus 15 -> 20, 123-bus 24 -> 35.
+                                      mock_env appends fake values (v_min 0.97, v_max 1.03, sensors 1.0 pu).
+                                  (c) Dead zone DEAD_ZONE = 0.1 (spec.py): PV fraction = min(1, (u+1)/1.9), diesel =
+                                      max(0, (u+0.9)/1.9) * kW_max. u = -1 / +1 keep their old meaning; rule results unchanged.
+                                  (d) train.py: evaluation during training on the "val" split (30 of the 68 validation days).
+                                  Checks: 3 new env tests; pytest tests/ 57 passed (+3 GPU-only skipped); both feeder self-tests;
+                                  train.py (rule, dqn, ppo_multi, sac_multi) + evaluate.py run on the real 13-bus env.
+                                  STILL OPEN: base.yaml freeze (c_deg 0.05 -> 0.02, eta_c/eta_d 0.95 -> 0.92, w -> [1, 1, 1]);
+                                  Lu's newer train.py / evaluate.py (model_best.pt, --split) were on the lost server.

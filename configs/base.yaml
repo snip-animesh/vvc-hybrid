@@ -51,7 +51,9 @@ train:
   eval_every: 10000
   eval_days: 30                   # fixed test days used during training
   seeds: [0, 1, 2, 3, 4]
-  gamma: 0.95
+  # gamma: 0.95                  # OLD (until 2026-12-07)
+  gamma: 0.99                     # NEW 2026-12-07 (batch 2, Lu's change (a)): horizon ~2 days, so charging
+                                  #   at night and discharging at the evening peak (10-16 h later) pays off
   w: [1.0, 0.5, 1.0]              # weights for (cost, switching, voltage)
 
 methods:                          # method name -> algorithm and critic type

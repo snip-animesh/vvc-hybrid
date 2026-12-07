@@ -38,7 +38,8 @@ from gymnasium import spaces
 
 from common.spec import (DT_H, EPISODE_LEN, STEPS_PER_DAY, N_OBJ, TAP_NEUTRAL,
                          make_spec, make_action, time_features, split_cont_name,
-                         check_action)
+                         check_action,
+                         V_BAND)                          # NEW 2026-12-07: V_BAND for the fake voltages
 
 TARGET_TAP = 20
 SWITCH_COST = 0.02
@@ -87,15 +88,22 @@ class MockVVCEnv(gym.Env):
 
     # ------------------------------------------------------------------ helpers
     def _obs(self) -> np.ndarray:
-        """Same layout as the real env (spec.py section 7). Example (13-bus, 15 values):
-        [p_sub a b c, q_sub a b c, tap, cap1, cap2, soc, solar, cos_d, sin_d, cos_w, sin_w]"""
+        # """Same layout as the real env (spec.py section 7). Example (13-bus, 15 values):   # OLD (until 2026-12-07)
+        # [p_sub a b c, q_sub a b c, tap, cap1, cap2, soc, solar, cos_d, sin_d, cos_w, sin_w]"""
+        """Same layout as the real env (spec.py section 7). Example (13-bus, 20 values):
+        [p_sub a b c, q_sub a b c, tap, cap1, cap2, soc, solar, cos_d, sin_d, cos_w, sin_w,
+         v_min, v_max, v_reg1, v_cap1, v_cap2]
+        NEW 2026-12-07: the last 5 (13-bus) / 11 (123-bus) are fake voltages, scaled as
+        (v - 1) / V_BAND: v_min 0.97 -> -0.6, v_max 1.03 -> +0.6, sensors 1.0 pu -> 0."""
         row = self.day * STEPS_PER_DAY + self.t
         noise = self.np_random.normal(0.0, 0.1, 6)                    # fake substation P, Q
         hour = self.t * DT_H
         solar = max(0.0, np.sin(np.pi * (hour - 6.0) / 12.0))         # fake sun 06:00-18:00
         parts = [0.4 + noise[:3], 0.1 + noise[3:],
                  (self.taps - TAP_NEUTRAL) / TAP_NEUTRAL, self.caps,
-                 self.soc, np.full(self.n_pv, solar), time_features(row)]
+                 self.soc, np.full(self.n_pv, solar), time_features(row),
+                 (np.array([0.97, 1.03]) - 1.0) / V_BAND,               # NEW 2026-12-07: fake v_min, v_max
+                 np.zeros(self.n_reg + self.n_cap)]                     # NEW 2026-12-07: fake sensors at 1.0 pu
         return np.concatenate([np.asarray(p, dtype=np.float32) for p in parts])
 
     def best_cont(self, obs: np.ndarray) -> np.ndarray:

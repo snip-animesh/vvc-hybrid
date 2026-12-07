@@ -34,7 +34,8 @@ import yaml
 
 from common.spec import (DT_H, EPISODE_LEN, STEPS_PER_DAY, N_OBJ, OBJ_VOLT, V_BAND,
                          TAP_NEUTRAL, FEEDER_DEVICES, make_spec, tap_to_ratio,
-                         split_cont_name, time_features, check_action, INFO_KEYS)
+                         split_cont_name, time_features, check_action, INFO_KEYS,
+                         DEAD_ZONE)                       # NEW 2026-12-07: DEAD_ZONE (batch 2)
 from envs import devices, profiles
 from envs.env_utils import load_info
 
@@ -102,6 +103,9 @@ class VVCDEREnv(gym.Env):
         self._compile_circuit()
         self.reg_xf, self.reg_wdg = self._regulator_transformers()
         self.v_mask = self._voltage_nodes()
+        # NEW 2026-12-07 (batch 2): the node each RegControl / CapControl measures
+        # Example (13-bus): sensor_nodes ['rg60.1', '692.1', '684.3'], sensor_idx [3, 21, 30]
+        self.sensor_nodes, self.sensor_idx = self._sensor_nodes()
 
         # ---- data ----
         with _in_root():
@@ -139,6 +143,7 @@ class VVCDEREnv(gym.Env):
         self.t = None
         self.taps = self.caps = self.soc = None
         self.p_sub_ph = self.q_sub_ph = None
+        self.v_ext = self.v_sens = None          # NEW 2026-12-07: last (v_min, v_max) and sensor voltages, pu
 
     def _compile_circuit(self):
         global _COMPILED_FEEDER
@@ -168,6 +173,71 @@ class VVCDEREnv(gym.Env):
             xf.append(dss.RegControls.Transformer())
             wdg.append(dss.RegControls.TapWinding())
         return xf, wdg
+
+    # ---- NEW (2026-12-07, batch 2): the controllers' sensor nodes -------------
+    @staticmethod
+    def _ptphase(element: str) -> int:
+        """The PT phase a controller measures, e.g. _ptphase("RegControl.reg1") -> 1.
+        It counts the conductors of the monitored terminal (1 = the first one).
+        MAX / MIN / AVG would mean several phases: not used in our feeders, so refused."""
+        dss.Text.Command(f"? {element}.PTphase")
+        val = dss.Text.Result().strip()
+        if not val.isdigit() or int(val) < 1:
+            raise ValueError(f"{element}: PTphase = '{val}' (MAX/MIN/AVG are not supported)")
+        return int(val)
+
+    @staticmethod
+    def _terminal_node(terminal: int, conductor: int) -> str:
+        """Node name 'bus.phase' of the ACTIVE element's terminal and conductor.
+        Example: Line.684611 (one phase, c), terminal 1, conductor 1 -> '684.3'"""
+        buses = dss.CktElement.BusNames()
+        n_cond = dss.CktElement.NumConductors()
+        phase = dss.CktElement.NodeOrder()[(terminal - 1) * n_cond + (conductor - 1)]
+        return f"{buses[terminal - 1].split('.')[0].lower()}.{phase}"
+
+    def _sensor_nodes(self):
+        """The node each built-in controller measures, regulators first, then
+        capacitors (spec order), and its index in dss.Circuit.AllBusMagPu().
+          regulator: the bus of its regulated winding, phase PTphase
+          capacitor: the CapControl's MonitoredObj / MonitoredTerm, phase PTphase
+        Example (13-bus): ['rg60.1', '692.1', '684.3']
+                (123-bus): ['150r.1', '9r.1', '25r.1', '25r.3', '160r.1',
+                            '82.1', '87.1', '89.2', '91.3']"""
+        nodes = []
+        for r in self.reg_names:
+            dss.RegControls.Name(r)
+            if dss.RegControls.MonitoredBus():
+                raise ValueError(f"RegControl {r} uses a remote MonitoredBus: not supported")
+            xf, wdg = dss.RegControls.Transformer(), dss.RegControls.Winding()
+            pt = self._ptphase(f"RegControl.{r}")
+            dss.Circuit.SetActiveElement(f"Transformer.{xf}")
+            nodes.append(self._terminal_node(wdg, pt))
+        cap_ctrl = {}                                  # capacitor name -> its CapControl
+        for c in dss.CapControls.AllNames():
+            dss.CapControls.Name(c)
+            cap_ctrl[dss.CapControls.Capacitor().lower()] = c
+        for cap in self.cap_names:
+            assert cap in cap_ctrl, f"capacitor {cap} has no CapControl"
+            dss.CapControls.Name(cap_ctrl[cap])
+            obj, term = dss.CapControls.MonitoredObj(), dss.CapControls.MonitoredTerm()
+            pt = self._ptphase(f"CapControl.{cap_ctrl[cap]}")
+            dss.Circuit.SetActiveElement(obj)
+            nodes.append(self._terminal_node(term, pt))
+        all_nodes = [n.lower() for n in dss.Circuit.AllNodeNames()]
+        missing = [n for n in nodes if n not in all_nodes]
+        assert not missing, f"sensor nodes {missing} not found in the circuit"
+        return nodes, np.array([all_nodes.index(n) for n in nodes], dtype=np.int64)
+
+    def _read_voltages(self):
+        """After a converged power flow: (v_all, v) = every node's voltage and the
+        nodes used in the voltage terms, pu. Also stores v_ext and v_sens for the
+        next observation. Example: v_ext [0.962, 1.047], v_sens [1.031, 1.004, 0.998]"""
+        v_all = np.array(dss.Circuit.AllBusMagPu())
+        v = v_all[self.v_mask]
+        self.v_ext = np.array([v.min(), v.max()])
+        self.v_sens = v_all[self.sensor_idx]
+        return v_all, v
+    # ---- end NEW -------------------------------------------------------------
 
     def _voltage_nodes(self):
         """True for every node used in the voltage terms (all nodes except the
@@ -225,7 +295,8 @@ class VVCDEREnv(gym.Env):
         u = dict(zip(self.vvc_spec.cont_names, cont.astype(float)))
         for name in self.pv_names:
             d = self.dev["pv"][name]
-            frac = (u[f"{name}_p"] + 1.0) / 2.0
+            # frac = (u[f"{name}_p"] + 1.0) / 2.0                           # OLD (until 2026-12-07)
+            frac = min(1.0, (u[f"{name}_p"] + 1.0) / (2.0 - DEAD_ZONE))    # NEW 2026-12-07: u >= 0.9 -> all used
             p_avail = d["pmpp"] * g
             p_set = frac * p_avail
             q_set = u[f"{name}_q"] * np.sqrt(max(d["kva"] ** 2 - p_set ** 2, 0.0))
@@ -245,7 +316,9 @@ class VVCDEREnv(gym.Env):
             dss.Text.Command(f"Storage.{name}.kW={p}")
             plan["ess_p"].append(p)
         for name in self.dg_names:
-            p = (u[f"{name}_p"] + 1.0) / 2.0 * self.dev["dg"][name]["kw_max"]
+            # p = (u[f"{name}_p"] + 1.0) / 2.0 * self.dev["dg"][name]["kw_max"]     # OLD (until 2026-12-07)
+            p = max(0.0, (u[f"{name}_p"] + 1.0 - DEAD_ZONE) / (2.0 - DEAD_ZONE)) \
+                * self.dev["dg"][name]["kw_max"]                    # NEW 2026-12-07: u <= -0.9 -> off
             dss.Text.Command(f"Generator.{name}.kW={p}")
             plan["dg_p"].append(p)
         return {k: np.array(v, dtype=np.float64) for k, v in plan.items()}
@@ -275,7 +348,9 @@ class VVCDEREnv(gym.Env):
                  self.caps,
                  self.soc,
                  np.full(len(self.pv_names), self.solar[row]),
-                 time_features(row)]
+                 time_features(row),
+                 (self.v_ext - 1.0) / V_BAND,           # NEW 2026-12-07: item 8, v_min / v_max
+                 (self.v_sens - 1.0) / V_BAND]          # NEW 2026-12-07: item 9, sensor voltages
         return np.concatenate([np.asarray(x, dtype=np.float32) for x in parts])
 
     # =========================================================================
@@ -319,9 +394,12 @@ class VVCDEREnv(gym.Env):
         if ok:
             self.taps, self.caps = self._read_taps_caps()
             self.p_sub_ph, self.q_sub_ph = self._substation()
+            self._read_voltages()                  # NEW 2026-12-07: voltages of the 00:00 power flow
         else:                                      # rare: fall back to the old start
             self.taps, self.caps = taps0, caps0
             self.p_sub_ph = self.q_sub_ph = np.zeros(3)
+            self.v_ext = np.ones(2)                # NEW 2026-12-07: fallback 1.0 pu
+            self.v_sens = np.ones(len(self.sensor_idx))
         dss.Text.Command("Set Controlmode=OFF")    # the agent is in control from step 1
         return self._obs(), {"day": self.day, "t": self.t}
 
@@ -347,7 +425,8 @@ class VVCDEREnv(gym.Env):
             p_ph, q_ph = self._substation()
             p_sub, q_sub = float(p_ph.sum()), float(q_ph.sum())
             loss_kw = dss.Circuit.Losses()[0] / 1000.0
-            v = np.array(dss.Circuit.AllBusMagPu())[self.v_mask]
+            # v = np.array(dss.Circuit.AllBusMagPu())[self.v_mask]   # OLD (until 2026-12-07)
+            _, v = self._read_voltages()       # NEW 2026-12-07: same v, and stores v_ext / v_sens for the next obs
             excess = np.maximum(0.0, np.abs(v - 1.0) - V_BAND)
             viol_mag, n_viol = float(excess.sum()), int((excess > 0).sum())
             v_min, v_max = float(v.min()), float(v.max())
@@ -356,6 +435,7 @@ class VVCDEREnv(gym.Env):
             p_dg = np.array([self._element_pq(f"Generator.{n}")[0] for n in self.dg_names])
         else:
             p_ph, q_ph = self.p_sub_ph, self.q_sub_ph            # keep last measurement
+            # (NEW 2026-12-07: v_ext / v_sens are not touched either, so the obs keeps the last values)
             p_sub = q_sub = loss_kw = v_min = v_max = viol_mag = float("nan")
             n_viol = 0
             p_pv, p_ess, p_dg = plan["pv_p"], plan["ess_p"], plan["dg_p"]
@@ -421,6 +501,7 @@ if __name__ == "__main__":
     sp = env.vvc_spec
     print(f"feeder {feeder}: obs {sp.obs_dim}, disc {sp.disc_dims}, cont {sp.cont_names}")
     print(f"train days {len(env.days)}, loads {len(env.load_names)}, nodes in voltage terms {env.v_mask.sum()}")
+    print(f"sensor nodes {env.sensor_nodes}")    # NEW 2026-12-07
 
     # 1) one random day: shapes, keys, reward sum, episode length, SOC limits
     obs, info = env.reset(seed=0)

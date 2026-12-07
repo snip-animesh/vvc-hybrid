@@ -118,7 +118,7 @@ def mean_return(policy, env, days=EVAL_DAYS) -> float:
 # -----------------------------------------------------------------------------
 def test_mock_matches_real_spec():
     """Mock and real env share the exact same shapes.
-    Example: MockVVCEnv("13").vvc_spec == SPEC_13 (obs 15, disc (33, 2, 2), cont 4)"""
+    Example: MockVVCEnv("13").vvc_spec == SPEC_13 (obs 20, disc (33, 2, 2), cont 4; NEW 2026-12-07: was obs 15)"""
     assert MockVVCEnv("13").vvc_spec == SPEC_13
     assert MockVVCEnv("123").vvc_spec == SPEC_123
 

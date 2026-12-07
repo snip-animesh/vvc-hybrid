@@ -103,19 +103,32 @@ FEEDER_DEVICES: Dict[str, Dict[str, Tuple[str, ...]]] = {
 #
 # The environment turns each continuous number u into real units:
 #
+# --- OLD (until 2026-12-07): "off" and "all used" only at u = -1 / +1 exactly ---
 #   name "<pv>_p"  : PV active power  -> used fraction f = (u + 1) / 2 of the
 #                    solar available now (u = -1: fully curtailed, u = +1: all used)
+#   name "<dg>_p"  : diesel power -> P = (u + 1) / 2 * kW_max (u = -1: off)
+# --- NEW (2026-12-07, batch 2, Lu's change (c)): dead zone of width DEAD_ZONE
+#     at the "off" / "all used" end, so the agent reaches them without pushing
+#     tanh to its limit. The mapping stays continuous (no jump):
+#   name "<pv>_p"  : PV active power  -> used fraction f = min(1, (u + 1) / (2 - DEAD_ZONE))
+#                    of the solar available now
+#                    (u = -1: fully curtailed, u >= 0.9: all used)
+#   name "<dg>_p"  : diesel power -> P = max(0, (u + 1 - DEAD_ZONE) / (2 - DEAD_ZONE)) * kW_max
+#                    (u <= -0.9: off, u = +1: full power)
+#   Examples (DEAD_ZONE = 0.1): PV u = 0 -> f = 0.526; u = 0.95 -> f = 1.0
+#                               diesel u = -0.95 -> 0 kW; u = 0 -> 0.474 * kW_max
+# --- unchanged ---
 #   name "<pv>_q"  : PV reactive power -> Q = u * sqrt(kVA^2 - P^2)
 #                    (+ = inject kvar, - = absorb kvar)
 #   name "<ess>_p" : battery power -> P = u * kW_rated
 #                    (+ = discharge, - = charge); the env clips it so SOC stays
 #                    inside [soc_min, soc_max]
-#   name "<dg>_p"  : diesel power -> P = (u + 1) / 2 * kW_max (u = -1: off)
 #
 # Agents never deal with kW or kvar: they only output numbers in [-1, 1].
-# The env reports the power actually applied in the info dict (section 7).
+# The env reports the power actually applied in the info dict (section 10).
 DISC_KEY = "disc"
 CONT_KEY = "cont"
+DEAD_ZONE = 0.1            # NEW 2026-12-07: width of the PV "all used" / diesel "off" zone
 
 
 # =============================================================================
@@ -144,7 +157,9 @@ class VVCSpec:
     # --- sizes the agents use to build their networks ---
     @property
     def obs_dim(self) -> int:
-        """Length of the observation vector (13-bus: 15, 123-bus: 24)."""
+        # """Length of the observation vector (13-bus: 15, 123-bus: 24)."""   # OLD (until 2026-12-07)
+        """Length of the observation vector (13-bus: 20, 123-bus: 35).
+        NEW 2026-12-07: was 15 / 24 before the voltages were added (section 7, items 8-9)."""
         return len(self.obs_names)
 
     @property
@@ -171,17 +186,39 @@ class VVCSpec:
 #   5. SOC of each battery: 0..1
 #   6. available solar of each PV, per unit of its rating: 0..1
 #   7. cos and sin of the time of day, then cos and sin of the day of week
+#   --- NEW (2026-12-07, batch 2, Lu's change (b)): voltages of the PREVIOUS
+#       step's power flow (the agent sees the same local voltages as OpenDSS's
+#       own controllers, plus the network's lowest and highest voltage).
+#       Added at the END, so the indexes of items 1-7 do not change.
+#       Each value scaled as (v - 1) / V_BAND:  1.00 pu -> 0,  0.95 -> -1,  1.05 -> +1
+#   8. network v_min and v_max (all nodes of the voltage terms)
+#   9. voltage at each controller's sensor node: first every regulator, then
+#      every capacitor, in spec order. Sensor node = the bus and phase (PTphase)
+#      the RegControl / CapControl measures, found from OpenDSS by the env.
+#      13-bus : reg1 -> rg60.1, cap1 -> 692.1, cap2 -> 684.3
+#      123-bus: creg1 150r.1, creg2a 9r.1, creg3a 25r.1, creg3c 25r.3, creg4 160r.1,
+#               c83 82.1, c88a 87.1, c90b 89.2, c92c 91.3
+#      Raw bus voltage, no line-drop compensation. A failed power flow keeps the
+#      last values; at reset they come from the 00:00 power flow (fallback 1.0 pu).
 TIME_FEATURE_NAMES = ("cos_day", "sin_day", "cos_week", "sin_week")
+VOLT_FEATURE_NAMES = ("v_min_prev", "v_max_prev")          # NEW 2026-12-07: item 8
 
 
 def build_obs_names(reg, cap, ess, pv) -> Tuple[str, ...]:
-    """Observation names in the fixed order above, for the given device names."""
+    """Observation names in the fixed order above, for the given device names.
+    Example (13-bus, 20 names): p_sub_a, p_sub_b, p_sub_c, q_sub_a, q_sub_b, q_sub_c,
+        tap_reg1, cap_cap1, cap_cap2, soc_ess671, solar_pv675,
+        cos_day, sin_day, cos_week, sin_week,
+        v_min_prev, v_max_prev, v_reg_reg1, v_cap_cap1, v_cap_cap2"""
     names = ["p_sub_a", "p_sub_b", "p_sub_c", "q_sub_a", "q_sub_b", "q_sub_c"]
     names += [f"tap_{r}" for r in reg]
     names += [f"cap_{c}" for c in cap]
     names += [f"soc_{e}" for e in ess]
     names += [f"solar_{p}" for p in pv]
     names += list(TIME_FEATURE_NAMES)
+    names += list(VOLT_FEATURE_NAMES)                       # NEW 2026-12-07: item 8
+    names += [f"v_reg_{r}" for r in reg]                    # NEW 2026-12-07: item 9, regulators
+    names += [f"v_cap_{c}" for c in cap]                    # NEW 2026-12-07: item 9, capacitors
     return tuple(names)
 
 
@@ -230,8 +267,10 @@ def make_spec(feeder: str) -> VVCSpec:
     )
 
 
-SPEC_13 = make_spec("13")      # obs 15, disc (33, 2, 2), cont 4
-SPEC_123 = make_spec("123")    # obs 24, disc (33,)*5 + (2,)*4, cont 9
+# SPEC_13 = make_spec("13")      # obs 15, disc (33, 2, 2), cont 4          # OLD (until 2026-12-07)
+# SPEC_123 = make_spec("123")    # obs 24, disc (33,)*5 + (2,)*4, cont 9    # OLD (until 2026-12-07)
+SPEC_13 = make_spec("13")      # NEW 2026-12-07: obs 20 (15 + 2 + 3 sensors), disc (33, 2, 2), cont 4
+SPEC_123 = make_spec("123")    # NEW 2026-12-07: obs 35 (24 + 2 + 9 sensors), disc (33,)*5 + (2,)*4, cont 9
 
 
 # =============================================================================

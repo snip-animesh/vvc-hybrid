@@ -32,8 +32,10 @@ folder never mixes files of two runs. Command logs of the same name are replaced
 
 The loop is exactly the one of common/agent_api.py:
     act -> env.step -> observe -> (update if ready) -> reset at the end of a day
-Evaluations run the agent deterministically on eval_days fixed test days, evenly
-spaced over the test split, at step 0, every eval_every steps and at the end.
+Evaluations run the agent deterministically on eval_days fixed days, evenly
+spaced over the VALIDATION split (NEW 2026-12-07; was the test split), at step 0,
+every eval_every steps and at the end. The eval_log columns keep their "test_"
+names (spec.py section 11), but the days are validation days.
 The rule-based policy does not learn, so it is only evaluated once (env_step 0).
 
 OpenDSS has ONE engine per process, so parallel runs use separate processes
@@ -170,7 +172,9 @@ def run_one(method: str, feeder: str, seed: int, cfg: dict, results_root: str,
 
 def _train(method, feeder, seed, cfg, out: Path, mock: bool, tag: str, log) -> Path:
     env = make_env_for_method(method, feeder, "train", cfg, mock=mock)
-    eval_env = make_env_for_method(method, feeder, "test", cfg, mock=mock)
+    # eval_env = make_env_for_method(method, feeder, "test", cfg, mock=mock)   # OLD: learning curves measured on test days
+    eval_env = make_env_for_method(method, feeder, "val", cfg, mock=mock)      # NEW 2026-12-07: learning curves on validation days;
+                                                                               #   test days stay unseen until evaluate.py
     agent = make_agent(method, env.vvc_spec, cfg, seed)          # sets cfg["method"]
     tr = cfg["train"]
     total, eval_every = int(tr["total_steps"]), int(tr["eval_every"])

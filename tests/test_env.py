@@ -6,7 +6,7 @@ Run from the vvc-hybrid folder:
 
 Each test_... function is one check; pytest runs them all and prints
 PASSED / FAILED for each. Expected output (last line):
-    ========== 14 passed in ...s ==========
+    ========== 21 passed in ...s ==========      (NEW 2026-12-07: 18 + 3 batch-2 tests)
 
 OpenDSS holds ONE feeder per Python process, so the 13-bus checks run here
 directly and the 123-bus checks run in a separate process (last test).
@@ -20,7 +20,8 @@ import numpy as np
 import pytest
 
 from common.spec import (SPEC_13, EPISODE_LEN, TAP_NEUTRAL, INFO_KEYS,
-                         random_action, make_action, check_obs, check_info)
+                         random_action, make_action, check_obs, check_info,
+                         V_BAND, DEAD_ZONE)               # NEW 2026-12-07: batch-2 tests
 from envs import make_env, make_env_for_method, env_options_for_method
 from envs.vvc_der_env import load_config
 from envs import profiles, devices
@@ -39,7 +40,8 @@ def cfg():
 
 @pytest.fixture(scope="module")
 def env(cfg):
-    """13-bus training env. Example: env.vvc_spec.obs_dim == 15"""
+    # """13-bus training env. Example: env.vvc_spec.obs_dim == 15"""   # OLD (until 2026-12-07)
+    """13-bus training env. Example: env.vvc_spec.obs_dim == 20 (NEW 2026-12-07: was 15)"""
     return make_env("13", "train", cfg)
 
 
@@ -124,7 +126,8 @@ def test_device_names_match_spec():
 # 2. Gymnasium API and the contract
 # -----------------------------------------------------------------------------
 def test_reset_returns_valid_obs(env):
-    """reset -> (obs, info). Example: obs float32 (15,), info {"day": 118, "t": 0}"""
+    # """reset -> (obs, info). Example: obs float32 (15,), info {"day": 118, "t": 0}"""   # OLD
+    """reset -> (obs, info). Example: obs float32 (20,), info {"day": 118, "t": 0} (NEW 2026-12-07: was 15)"""
     obs, info = env.reset(seed=0)
     check_obs(SPEC_13, obs)
     assert info["t"] == 0 and info["day"] in env.days
@@ -232,6 +235,66 @@ def test_curtailment_and_diesel(env):
     _, _, _, _, info = env.step(make_action(a["disc"], cont))
     assert info["p_pv_kw"][0] < 1.0 and info["p_curt_kw"][0] > 100.0
     assert abs(info["p_dg_kw"][0] - devices.DEVICES["13"]["dg"]["dg680"]["kw_max"]) < 1.0
+
+
+# --- NEW (2026-12-07, batch 2): voltages in the observation and the dead zone ---
+def test_obs_has_previous_voltages(env):
+    """The last observation entries v_min_prev / v_max_prev are the PREVIOUS power
+    flow's lowest / highest voltage, scaled as (v - 1) / 0.05. At reset they come
+    from the 00:00 power flow (not the 1.0 pu fallback).
+    Example: info v_min 0.962, v_max 1.047 -> obs v_min_prev -0.76, v_max_prev +0.94"""
+    i_min, i_max = SPEC_13.obs_names.index("v_min_prev"), SPEC_13.obs_names.index("v_max_prev")
+    obs, _ = env.reset(options={"day": 100})
+    assert obs[i_max] > obs[i_min] and abs(obs[i_max] - obs[i_min]) > 1e-3     # real power flow, not 1.0 / 1.0
+    rng = np.random.default_rng(3)
+    for _ in range(5):
+        obs, _, _, _, info = env.step(random_action(SPEC_13, rng))
+        assert abs(obs[i_min] - (info["v_min"] - 1.0) / V_BAND) < 1e-4
+        assert abs(obs[i_max] - (info["v_max"] - 1.0) / V_BAND) < 1e-4
+
+
+def test_obs_has_sensor_voltages(env):
+    """The sensor nodes are the ones OpenDSS's controllers measure; the obs shows
+    their voltage, and the regulator's sensor follows the tap.
+    Example: sensor_nodes ['rg60.1', '692.1', '684.3'];
+             tap 16 -> v_reg_reg1 about 1.00 pu, tap 26 -> about 1.06 pu"""
+    import opendssdirect as dss
+    assert env.sensor_nodes == ["rg60.1", "692.1", "684.3"]
+    names = ["v_reg_reg1", "v_cap_cap1", "v_cap_cap2"]
+    idx = [SPEC_13.obs_names.index(n) for n in names]
+    a = idle_action(SPEC_13)
+    v_reg = {}
+    for tap in (16, 26):
+        env.reset(options={"day": 100})
+        disc = a["disc"].copy()
+        disc[0] = tap
+        obs, _, _, _, info = env.step(make_action(disc, a["cont"]))
+        v_all = np.array(dss.Circuit.AllBusMagPu())
+        assert np.allclose(obs[idx], (v_all[env.sensor_idx] - 1.0) / V_BAND, atol=1e-4)
+        v_reg[tap] = 1.0 + V_BAND * obs[idx[0]]
+    assert v_reg[26] - v_reg[16] > 0.04, f"regulator sensor does not follow the tap: {v_reg}"
+
+
+def test_action_dead_zone(env):
+    """PV u >= 1 - DEAD_ZONE uses all solar; diesel u <= -(1 - DEAD_ZONE) is off;
+    u = -1 still curtails everything and u = +1 still gives full diesel.
+    Example (DEAD_ZONE 0.1, sunny step): PV u 0.92 -> curtailed 0 kW; diesel u -0.92 -> 0 kW,
+             diesel u 0 -> 0.474 * 400 = 189.5 kW"""
+    a = idle_action(SPEC_13)
+    k_pv, k_dg = SPEC_13.cont_names.index("pv675_p"), SPEC_13.cont_names.index("dg680_p")
+    kw_max = devices.DEVICES["13"]["dg"]["dg680"]["kw_max"]
+    edge = 1.0 - DEAD_ZONE + 0.02                                    # just inside the dead zone
+    sunny = int(np.argmax(env.solar.reshape(-1)[:403 * 48]))
+    for pv_u, dg_u, curt_zero, dg_kw in [(edge, -edge, True, 0.0),
+                                         (0.0, 0.0, False, (1.0 - DEAD_ZONE) / (2.0 - DEAD_ZONE) * kw_max)]:
+        env.reset(options={"day": sunny // 48})
+        for _ in range(sunny % 48):
+            env.step(a)
+        cont = a["cont"].copy()
+        cont[k_pv], cont[k_dg] = pv_u, dg_u
+        _, _, _, _, info = env.step(make_action(a["disc"], cont))
+        assert (info["p_curt_kw"][0] < 1.0) == curt_zero, info["p_curt_kw"]
+        assert abs(info["p_dg_kw"][0] - dg_kw) < 1.0, info["p_dg_kw"]
 
 
 def test_loss_mode(cfg):
