@@ -52,10 +52,14 @@ class MockVVCEnv(gym.Env):
     metadata = {"render_modes": []}
 
     def __init__(self, feeder: str = "13", split: str = "train", cfg: dict = None,
-                 reward_mode: str = None, builtin_control: bool = False):
+                 reward_mode: str = None, builtin_control: bool = False,
+                 term_scale=None):                         # NEW 2026-12-06 (Lu, experiment B)
         super().__init__()
         self.feeder = str(feeder)
         self.cfg = cfg
+        # NEW 2026-12-06: same option as VVCDEREnv; multiplies r_vec, None = [1, 1, 1]
+        self.term_scale = np.asarray([1.0, 1.0, 1.0] if term_scale is None else term_scale,
+                                     dtype=np.float32)
         self.vvc_spec = make_spec(self.feeder)
         sp = self.vvc_spec
         self.n_reg = sum(1 for n in sp.disc_dims if n == 33)
@@ -150,6 +154,8 @@ class MockVVCEnv(gym.Env):
             -SWITCH_COST * n_switch,
             -0.5 * (float(np.mean(taps != TARGET_TAP)) + float(np.mean(caps != self.best_caps))),
         ], dtype=np.float32)
+        cost_raw = float(r_vec[0])                         # cost_usd stays unscaled
+        r_vec *= self.term_scale                           # NEW 2026-12-06: [1, 1, 1] unless "_tsv-<f>"
         r = float(r_vec.sum())
 
         # fake battery: SOC follows the battery command a little
@@ -157,7 +163,7 @@ class MockVVCEnv(gym.Env):
         self.soc = np.clip(self.soc - 0.05 * ess_u, 0.1, 0.9)
 
         info = {   # every key of spec.INFO_KEYS, with fake but sensible values
-            "r_vec": r_vec, "cost_usd": -100.0 * float(r_vec[0]), "price": 0.15,
+            "r_vec": r_vec, "cost_usd": -100.0 * cost_raw, "price": 0.15,
             "p_sub_kw": 2000.0, "q_sub_kvar": 500.0, "loss_kw": 40.0,
             "p_pv_kw": np.zeros(self.n_pv), "p_curt_kw": np.zeros(self.n_pv),
             "p_ess_kw": 300.0 * ess_u, "soc": self.soc.copy(),

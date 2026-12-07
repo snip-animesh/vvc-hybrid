@@ -5,8 +5,9 @@ Input  (written by train.py, one folder per run):
     results/<feeder>/<method>/seed<k>/train_log.csv   one row per training day (episode)
     results/<feeder>/<method>/seed<k>/eval_log.csv    one row per evaluation on test days
 Output:
-    results/figures/<feeder>/fig_learning_curves.png / .pdf    DQN vs PPO vs SAC
-    results/figures/<feeder>/fig_ablation_curves.png / .pdf    multi vs single vs no-scale
+    figures/<feeder>/fig_learning_curves.png / .pdf    DQN vs PPO vs SAC
+    figures/<feeder>/fig_ablation_curves.png / .pdf    multi vs single vs no-scale
+    (figures/ sits next to results/; a tag gets figures/<tag>/, see test_figures.figures_root)
 
 Usage (from the vvc-hybrid folder):
     python -m plots.train_curves --feeder 13
@@ -45,7 +46,7 @@ import matplotlib.ticker
 
 from common.spec import TRAIN_LOG_COLUMNS, EVAL_LOG_COLUMNS
 from plots.test_figures import (COLORS, LABELS, MAIN_METHODS, ABLATION_METHODS, TEXT, TEXT2,
-                                color, style, save)
+                                color, style, save, figures_root)
 
 ROOT = Path(__file__).resolve().parents[1]
 LEARNED_MAIN = [m for m in MAIN_METHODS if m != "rule"]          # dqn, ppo_multi, sac_multi
@@ -93,8 +94,10 @@ def eval_row(day_infos: list, env_step: int) -> dict:
     return row
 
 
-def run_eval(agent, env, days, env_step: int) -> dict:
+def run_eval(agent, env, days, env_step: int, with_infos: bool = False):
     """Run the agent deterministically on the given days and return eval_row().
+    with_infos=True -> (eval_row, day_infos), day_infos = list of days, each 48 info dicts
+    (train.py uses them for the loss-only val score of _loss runs).
     Example (in train.py, every eval_every steps):
         eval_rows.append(run_eval(agent, eval_env, eval_days, step))"""
     day_infos = []
@@ -107,7 +110,8 @@ def run_eval(agent, env, days, env_step: int) -> dict:
             if term or trunc:
                 break
         day_infos.append(infos)
-    return eval_row(day_infos, env_step)
+    row = eval_row(day_infos, env_step)
+    return (row, day_infos) if with_infos else row
 
 
 # =============================================================================
@@ -233,7 +237,7 @@ def make_all(results_root: Path, feeder: str, smooth: int = 20, out_dir: Path = 
     evals = load_logs(results_root, feeder, "eval_log")
     if train.empty and evals.empty:
         return print(f"no train_log.csv / eval_log.csv under {Path(results_root) / str(feeder)}")
-    out_dir = Path(out_dir or Path(results_root) / "figures" / str(feeder))
+    out_dir = Path(out_dir or figures_root(results_root) / str(feeder))
     out_dir.mkdir(parents=True, exist_ok=True)
     print(f"feeder {feeder}: train logs of {sorted(train['method'].unique()) if len(train) else []}")
     figure(train, evals, LEARNED_MAIN, feeder, "fig_learning_curves",

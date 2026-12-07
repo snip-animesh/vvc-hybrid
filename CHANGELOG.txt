@@ -166,6 +166,135 @@ RULES
 2026-12-02 | Animesh (requested by Lu) | envs/mock_env.py | "val" split added: uses envs/profiles.split_days, so the mock env
                                   has exactly the same train (335) / val (68) / test (173) days as the real env.
 
+(Lu's entries of 2026-12-05 / 12-06 below were recovered from Claude Code session logs after the npg3
+ folder was lost, and merged here on 2026-12-07; see the last entry.)
+2026-12-05 | Lu | train.py, evaluate.py | Training-time evaluation now uses the "val" split (EVAL_SPLIT = "val", 30 of the
+                                  68 val days, evenly spaced); the test split is used only once, by evaluate.py. config.json
+                                  gets "eval_split"; log lines say "val cost". eval_log.csv column names unchanged
+                                  (test_cost_per_day etc., from plots/train_curves.run_eval). evaluate.py ignores
+                                  "eval_split" when rebuilding the config. Checked: mock ppo/sac train + evaluate, rule 13-bus.
+2026-12-05 | Lu | configs/base.yaml | train.total_steps 100000 -> 300000 for every method (pilot2, results/pilot2/: PPO still
+                                  improving at 300k; DQN flat but noisy after ~100k; SAC best on val at ~80-110k, then
+                                  drifts to ~0.5 switches/day with higher cost and violations).
+2026-12-05 | Lu | train.py, evaluate.py | Best-on-val checkpoint: at every evaluation train.py computes
+                                  val_score = w0*cost + w1*c_sw*switches + w2*c_v*viol_mag ($/day, lower = better, run's own
+                                  w incl. _w3-<v>), adds it as an extra column of eval_log.csv, and saves the best one as
+                                  model_best.pt (model.pt = end of training, as before). evaluate.py tests model_best.pt
+                                  by default (--model final -> model.pt); test_summary.json records "model". 57 tests pass.
+
+2026-12-05 | Lu | evaluate.py, plots/test_figures.py, common/spec.py (comment only) | New option --split val: evaluate.py
+                                  runs the saved model on the 68 val days (default stays --split test) and writes
+                                  val_steps.csv / val_summary.json / val.log ("split": "val" in the summary), so test files
+                                  are never overwritten. plots.test_figures --split val reads val_steps.csv and writes to
+                                  figures/<feeder>_val/ (titles say "val days"). Use: look at pilot runs without using the
+                                  test days. Done for results/pilot2 (--model final, no model_best.pt there) ->
+                                  results/pilot2/figures/13_val/. Test-split behaviour unchanged. 57 tests pass.
+                                  Checked: mock --split val (sac_multi, 3 days; mock ppo runs skipped, no model_best.pt).
+                                  pilot2 on 68 val days (model.pt = 300k), cost $/day | viol steps | switches/day | curtailed kWh/day:
+                                  rule 6792 | 23.7% | 20.0 | 0;  dqn 7230 | 35.7% | 11.8 | 198;
+                                  ppo_multi 7277 | 14.0% | 5.8 | 173;  sac_multi 7660 | 21.4% | 0.7 | 379.
+                                  Same picture as the 30-day val curves: RL lowers switching (PPO also violations) but costs
+                                  more, mostly from PV curtailment.
+2026-12-05 | Lu | train.py, plots/train_curves.py | _loss runs: val_score no longer uses the economic cost. Its first
+                                  term is now what the run's reward sees: cost_usd for normal runs (unchanged), c_loss *
+                                  network losses (kWh/day) for _loss runs, so a loss-only run never sees the economic
+                                  cost, not even for choosing model_best.pt. run_eval(..., with_infos=True) also returns
+                                  the day infos. Done before any _loss run of the final batch had started.
+2026-12-06 | Lu | plots/test_figures.py, plots/train_curves.py | fig_main / fig_critic_ablation / fig_loss_ablation are no
+                                  longer drawn: they are now fixed-width text tables table_main.txt, table_critic_ablation.txt,
+                                  table_loss_ablation.txt (blocks: Main / PPO,SAC / per method; "mean ± std" cells).
+                                  summary_table.csv -> summary_table.txt in the same format (blocks Baseline / PPO / SAC);
+                                  summary_table.tex unchanged. Output folder moved one level up, next to results/:
+                                  results/figures -> figures/, results/<tag>/figures -> figures/<tag>/ (figures_root()).
+                                  Existing outputs (13, pilot, pilot2 val, mock) regenerated; summary cells, .tex and
+                                  daily_metrics.csv checked identical to the old files; old results/**/figures removed.
+
+----------------------------------------------------------------------------------------------------------------------------------------
+
+2026-12-06 | Lu | results/13/ (val_* files only) | Final 13-bus batch (results/13/, 14 methods, 5 seeds main / 3 ablation,
+                                  PPO 600k steps, SAC/DQN 300k, tested on 173 test days, figures/13/) kept as the FALLBACK
+                                  result set. Its models (model_best.pt) re-run on the 68 val days
+                                  (evaluate.py --all --feeder 13 --split val) to diagnose the cost gap WITHOUT using test days;
+                                  only val_steps.csv / val_summary.json / val.log added, test files untouched.
+                                  Val, mean over seeds, cost $/day | viol steps | switches/day | R_w (base w):
+                                  rule 6792 | 23.7% | 19.9 | -73.5;  dqn 7088 | 32.9% | 10.9 | -74.5;
+                                  ppo_multi 7221 | 14.6% | 4.4 | -73.6;  ppo_single 7018 | 20.2% | 5.7 | -71.9;
+                                  ppo_noscale 6981 | 22.8% | 7.2 | -72.1;  sac_multi 7494 | 17.6% | 1.8 | -75.9.
+                                  Findings: (1) the gap is mostly diesel run off-peak/mid (on in 97-100% of steps), used as
+                                  voltage support: RL lowers the tap (20.4 vs 22.3) -> over-V 23.2% -> 9.8%, under-V 1.6% -> 7.5%,
+                                  diesel at far-end bus 680 props it up (corr +0.53 with load; more diesel at higher w3).
+                                  Steps near the tanh limit (< 20 kW) are only ~$4/day -> NOT a boundary problem (corrects the
+                                  pilot2 guess and the 2026-12-01 "mostly curtailment"). (2) PPO hardly does battery arbitrage
+                                  (peak discharge 160 vs rule 912 kWh/day; 3 of 5 seeds none): gamma 0.95 makes it worthless.
+                                  (3) On R_w PPO is level with or better than rule; SAC is worse.
+
+2026-12-06 | Lu (to discuss with Animesh) | patches/2026-12-06_obs_voltage_deadzone_gamma.patch, email_to_animesh_2026-12-06.md |
+                                  Proposed 3 changes for a second 13-bus batch, as a patch (NOT applied yet; touches
+                                  configs/base.yaml, common/spec.py, envs/vvc_der_env.py, envs/mock_env.py, tests, a comment in
+                                  agents/networks.py): (a) train.gamma 0.95 -> 0.99; (b) obs += previous v_min / v_max and the
+                                  voltage at each regulator/capacitor controller's sensor node (PT phase, raw, no line-drop
+                                  compensation), (v - 1) / 0.05, obs 15 -> 20 (13-bus), 24 -> 35 (123-bus); (c) action dead
+                                  zone: diesel off for u <= -0.9, PV fully used for u >= 0.9 (continuous mapping).
+                                  Checked on a copy: targeted tests + self-tests pass, dry-run clean; full pytest not run.
+                                  When applied: old model.pt files no longer load; batch 2 must use a --tag so results/13/
+                                  (fallback) is not overwritten.
+2026-12-06 | Lu | agents/ppo_hybrid.py | update() now also returns adv_std_<i> = std of each critic head's advantage over
+                                  the rollout, before the floor (ppo_multi / noscale: 3 values, single: 1), so train.py
+                                  writes them to update_log.csv. For ppo_multi this is the sigma_i of eq. (2) unless the
+                                  floor binds. Logging only, training unchanged; for choosing PPO's sigma warm-up
+                                  (next_experiments.md, step A0). Self-test and 11 PPO agent tests pass.
+
+2026-12-06 | Lu | train.py, evaluate.py, logs/ | Logs tidied: logs/ now mirrors results/. Command logs go to
+                                  logs/<feeder>/ (final) and logs/<tag>/<feeder>/ (tag) instead of logs/ and logs/<tag>/
+                                  (log_dir(tag, feeder)); queue nohup outputs go in the same folder. Existing logs moved
+                                  (logs/13, logs/pilot/13, logs/pilot/123, logs/pilot2/13, logs/mock/13), contents unchanged;
+                                  log paths in scripts/archive/*.sh updated.
+2026-12-06 | Lu | APPLIED patches/2026-12-06_obs_voltage_deadzone_gamma.patch | configs/base.yaml, common/spec.py,
+                                  envs/vvc_der_env.py, envs/mock_env.py, tests/test_agents.py, tests/test_env.py,
+                                  agents/networks.py (comment). gamma 0.95 -> 0.99; obs += v_min/v_max + controller sensor
+                                  voltages (13-bus obs 15 -> 20, 123-bus 24 -> 35); action dead zone (diesel off u <= -0.9,
+                                  PV full u >= 0.9). Full pytest 60 passed; real-OpenDSS smoke run (obs 20) and evaluate OK.
+                                  Old models in results/13, pilot, pilot2, mock NO LONGER LOAD with this code (their test
+                                  files stay valid). All new runs go under --tag b2; results/13 is the fallback.
+2026-12-06 | Lu | plots/test_figures.py | fig_tradeoff also draws ppo_single / sac_single w3 curves (dashed).
+2026-12-06 | Lu | results/b2, logs/b2 | Batch 2 (13-bus, new code), tag b2, script scripts/run_b2_13.sh
+                                  (queue log logs/b2/13/queue.out). Phase 1 = main experiments, same set as results/13
+                                  without w3: rule, dqn / ppo_multi / sac_multi 5 seeds, {ppo,sac}_single / _noscale /
+                                  _multi_loss 3 seeds; then test + val eval + tables -> figures/b2/13 ("MAIN DONE").
+                                  Phase 2 = w3 sweep multi vs single: {ppo,sac}_{multi,single}_w3-{0.25,4}, 3 seeds
+                                  (w3 = 1 from phase 1). PPO 600k, SAC / DQN 300k steps. A first queue that started with
+                                  the w3 sweep (18:38) was stopped at 18:42 (Lu: main first); its sac_multi s0-2 and
+                                  sac_single s0-2 kept running and count for phase 1, its sac_multi_w3-* runs were killed
+                                  and removed (scripts/archive/run_b2_w3_13_stopped.sh, logs/b2/13/queue_w3_stopped.out).
+2026-12-06 | Lu | agents/__init__.py, envs/mock_env.py, train.py, tests/test_agents.py | Experiment B (term-scale
+                                  invariance, next_experiments.md, f = 4 and 0.25), Lu's side, applied directly; all
+                                  default-neutral (plain methods unchanged, so batch-2 phase 2 is not affected):
+                                  - agents: _SUFFIX also strips "_tsv-<f>" (agent = plain method, same w).
+                                  - mock env: option term_scale (None = [1, 1, 1]) multiplies r_vec; cost_usd etc. unscaled.
+                                  - train.py: check_term_scale() stops a "_tsv-<f>" run with a clear error if the env does
+                                    not have term_scale [1, 1, f] (i.e. the patch below is not applied yet);
+                                    val_score docstring: _tsv runs are scored without f (base weights, physical units).
+                                  - 3 new tests (suffix, mock scaling, refusal); 20 selected agent tests pass.
+2026-12-06 | Lu (to discuss with Animesh) | patches/2026-12-06_term_scale_tsv.patch | Experiment B, Animesh's side,
+                                  APPLIED 2026-12-06 ~19:40 at Lu's request (default-neutral: plain methods unchanged): envs/__init__.py (env_options_for_method reads "_tsv-<f>" ->
+                                  term_scale [1, 1, f]; make_env passes term_scale), envs/vvc_der_env.py (option term_scale,
+                                  None = no scaling; r_vec *= term_scale before r = r_vec.sum(), non-convergence penalty
+                                  included; cost_usd / n_switch / viol_mag unscaled), tests/test_env.py (test_term_scale),
+                                  plots/test_figures.py (base_method strips _tsv, label "(volt x<f>)").
+                                  Checked on a copy: test_term_scale + test_loss_mode pass, real-OpenDSS smoke run OK.
+                                  Found while testing (old behaviour, not caused by the patch): in one process, the FIRST
+                                  env created gives a different first-step switch count than envs created after it
+                                  (day 100, same action: 7 vs 6 switches) -- leftover OpenDSS state at reset? Affects only
+                                  step 1 of the first episode per process. For Animesh to look at.
+2026-12-06 | Lu | results/b2, logs/b2 | Batch 2 phase 3 = experiment B queued: scripts/run_b2_tsv_13.sh (log
+                                  logs/b2/13/queue_tsv.out) waits for "ALL DONE" of run_b2_13.sh, prints the sigma-floor
+                                  check (late sigma of b2 sac_multi / ppo_multi), then trains
+                                  {ppo,sac}_{multi,single,noscale}_tsv-{4,0.25} x 3 seeds (36 runs; PPO 600k, SAC 300k),
+                                  test + val eval, tables -> figures/b2/13 ("TSV ALL DONE"). Floor check at ~70-100k steps:
+                                  sac_multi f=0.25 sigma_volt 0.113 vs floor 0.097 (ok, small margin); ppo_multi 0.155 vs 0.066.
+
+---------------------------------------------------------------------------------------------------------------
+
 2026-12-07 | Animesh | (full package check) | Whole project assembled and tested together (Lu's files as shared on 2026-12-02):
                                   all self-tests pass; pytest tests/ 54 passed (+3 GPU-only skipped); learning checks on the mock env:
                                   dqn -0.30, ppo_multi -3.98, sac_multi -0.77 (need > -18.7); train.py / evaluate.py / both plot scripts
@@ -192,3 +321,19 @@ RULES
                                   train.py (rule, dqn, ppo_multi, sac_multi) + evaluate.py run on the real 13-bus env.
                                   STILL OPEN: base.yaml freeze (c_deg 0.05 -> 0.02, eta_c/eta_d 0.95 -> 0.92, w -> [1, 1, 1]);
                                   Lu's newer train.py / evaluate.py (model_best.pt, --split) were on the lost server.
+
+2026-12-07 | Lu (merge of Lu's recovered files onto Animesh's 2026-12-07 package) | train.py, evaluate.py,
+                                  agents/__init__.py, agents/ppo_hybrid.py, plots/test_figures.py, plots/train_curves.py,
+                                  tests/test_agents.py, envs/__init__.py, envs/vvc_der_env.py, envs/mock_env.py, configs/base.yaml,
+                                  common/spec.py (comment), next_experiments.md, report/, scripts/.
+                                  - Lu's newer train.py / evaluate.py: val split, val_score + model_best.pt, --split val,
+                                    logs/<feeder>/; test_figures text tables + figures_root(); ppo adv_std_<i> logging.
+                                  - Batch 2 (gamma, obs voltages, DEAD_ZONE): Animesh's 2026-12-07 version kept as is.
+                                  - configs/base.yaml: train.total_steps 100000 -> 300000 (Lu, 2026-12-05).
+                                  - Experiment B (_tsv-<f>): term_scale option re-added by hand to vvc_der_env.py and
+                                    mock_env.py (r_vec *= term_scale before r = sum; cost_usd etc. unscaled), since the
+                                    2026-12-06 patch targeted the lost server version. tests/test_env.py::test_term_scale
+                                    was not recovered.
+                                  Checked (macOS, no data/): pytest tests/test_agents.py 39 passed (+3 skipped); mock
+                                  train (ppo_multi_tsv-4, sac_single, dqn) + evaluate + both plot scripts run.
+                                  NOT checked: the real-OpenDSS env tests (need data/).

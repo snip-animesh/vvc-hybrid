@@ -12,7 +12,9 @@ Method name -> class (the variant is read by the class from cfg["methods"]):
     ppo_multi, ppo_single, ppo_noscale    -> agents.ppo_hybrid.HybridPPO
     sac_multi, sac_single, sac_noscale    -> agents.sac_hybrid.HybridSAC
     + suffix "_loss" (loss-only reward, handled by the env) or "_w3-<v>"
-      (voltage weight, handled by the agent), e.g. "sac_multi_w3-4"
+      (voltage weight, handled by the agent), e.g. "sac_multi_w3-4",
+      or "_tsv-<f>" (voltage term of r_vec multiplied by f, handled by the env;
+      experiment B of next_experiments.md), e.g. "sac_single_tsv-4"
 
 Imports happen inside make_agent, so "import agents" stays cheap and the agent
 files can import agents.networks without a circular import.
@@ -20,7 +22,7 @@ files can import agents.networks without a circular import.
 
 import re
 
-_SUFFIX = re.compile(r"(_loss|_w3-[0-9.]+)$")
+_SUFFIX = re.compile(r"(_loss|_w3-[0-9.]+|_tsv-[0-9.]+)$")
 
 _CLASSES = {
     "rule": ("baselines.rule_based", "RuleBasedPolicy"),
@@ -31,7 +33,8 @@ _CLASSES = {
 
 
 def base_method(method: str) -> str:
-    """'sac_multi_w3-4' -> 'sac_multi', 'ppo_multi_loss' -> 'ppo_multi', 'dqn' -> 'dqn'"""
+    """'sac_multi_w3-4' -> 'sac_multi', 'ppo_multi_loss' -> 'ppo_multi',
+    'ppo_single_tsv-0.25' -> 'ppo_single', 'dqn' -> 'dqn'"""
     while _SUFFIX.search(method):
         method = _SUFFIX.sub("", method)
     return method

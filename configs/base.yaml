@@ -47,7 +47,7 @@ env:
 # ---------------- Training (Lu) ----------------
 train:
   device: cuda                    # or cpu, decided in step I3
-  total_steps: 100000             # same for every method; adjust in step I3
+  total_steps: 300000             # same for every method (pilot2, 2026-12-05: PPO still improving at 300k)
   eval_every: 10000
   eval_days: 30                   # fixed test days used during training
   seeds: [0, 1, 2, 3, 4]

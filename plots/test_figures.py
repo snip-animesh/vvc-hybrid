@@ -3,22 +3,27 @@ plots/test_figures.py — tables and figures of the TEST-DAY results (Animesh)
 =============================================================================
 Input  (written by evaluate.py, one folder per run):
     results/<feeder>/<method>/seed<k>/test_steps.csv     one row per test step
-Output:
-    results/figures/<feeder>/summary_table.csv / .tex    main results table
-    results/figures/<feeder>/fig_main.png / .pdf          rule vs DQN vs PPO vs SAC
-    results/figures/<feeder>/fig_critic_ablation.*        multi vs single vs no-scaling
-    results/figures/<feeder>/fig_loss_ablation.*          reward (1) vs loss-only reward
-    results/figures/<feeder>/fig_tradeoff.*               cost vs voltage, voltage-weight sweep
-    results/figures/<feeder>/fig_example_day.*            one test day, step by step
+Output  (figures/ sits NEXT TO results/, see figures_root(); a tag gets figures/<tag>/):
+    figures/<feeder>/summary_table.txt / .tex         every method, every metric (text table)
+    figures/<feeder>/table_main.txt                   rule vs DQN vs PPO vs SAC
+    figures/<feeder>/table_critic_ablation.txt        multi vs single vs no-scaling
+    figures/<feeder>/table_loss_ablation.txt          reward (1) vs loss-only reward
+    figures/<feeder>/fig_tradeoff.png / .pdf          cost vs voltage, voltage-weight sweep
+    figures/<feeder>/fig_example_day.*                one test day, step by step
+    figures/<feeder>/daily_metrics.csv                one row per (method, seed, day)
+The .txt tables are fixed-width text, grouped in blocks, "mean ± std over seeds" cells.
 
 Usage (from the vvc-hybrid folder):
     python -m plots.test_figures --feeder 13
     python -m plots.test_figures --feeder 123
+    python -m plots.test_figures --results results/pilot2 --split val
+                                               # val_steps.csv (evaluate.py --split val) ->
+                                               # figures/pilot2/13_val/
     python -m plots.test_figures --demo        # check this file now: makes small fake
                                                # results with the real 13-bus env in
                                                # results_demo/ and draws every figure
 
-A figure whose runs do not exist yet is skipped with a message, so you can run
+A table or figure whose runs do not exist yet is skipped with a message, so you can run
 this at any time during the experiments.
 
 The row format of test_steps.csv is defined HERE (info_to_row), and evaluate.py
@@ -27,10 +32,12 @@ uses the same function, so the writer and the reader can never disagree.
 
 import argparse
 import re
+import time
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import yaml
 import matplotlib
 matplotlib.use("Agg")                      # draw to files, no window (works on the server)
 import matplotlib.pyplot as plt
@@ -38,6 +45,11 @@ import matplotlib.pyplot as plt
 from common.spec import DT_H, EPISODE_LEN
 
 ROOT = Path(__file__).resolve().parents[1]
+
+# Penalty prices of reward (1), used for the test return of every method, so that methods
+# trained with another reward (loss-only, w3 != 1) are scored on the same scale.
+_COST = yaml.safe_load(open(ROOT / "configs" / "base.yaml"))["env"]["cost"]
+C_SW, C_V = float(_COST["c_sw"]), float(_COST["c_v"])          # 37.5 $/step, 187.5 $/pu
 
 # =============================================================================
 # 1. METHOD NAMES, LABELS AND COLOURS
@@ -62,8 +74,8 @@ ABLATION_METHODS = ["ppo_multi", "sac_multi", "ppo_single", "sac_single", "ppo_n
 
 def base_method(method: str) -> str:
     """Examples: 'sac_multi_loss' -> 'sac_multi',  'ppo_multi_w3-0.25' -> 'ppo_multi',
-                 'dqn' -> 'dqn'"""
-    return re.sub(r"(_loss|_w3-[0-9.]+)$", "", method)
+                 'sac_single_tsv-4' -> 'sac_single',  'dqn' -> 'dqn'"""
+    return re.sub(r"(_loss|_w3-[0-9.]+|_tsv-[0-9.]+)$", "", method)
 
 
 def label(method: str) -> str:
@@ -75,6 +87,9 @@ def label(method: str) -> str:
     m = re.search(r"_w3-([0-9.]+)$", method)
     if m:
         text += f" (w3={m.group(1)})"
+    m = re.search(r"_tsv-([0-9.]+)$", method)
+    if m:
+        text += f" (volt x{m.group(1)})"
     return text
 
 
@@ -105,12 +120,12 @@ def info_to_row(info: dict, method: str, seed: int) -> dict:
     return row
 
 
-def load_steps(results_root: Path, feeder: str) -> pd.DataFrame:
-    """Every test_steps.csv of one feeder in one table.
+def load_steps(results_root: Path, feeder: str, split: str = "test") -> pd.DataFrame:
+    """Every <split>_steps.csv (test_steps.csv / val_steps.csv) of one feeder in one table.
     Example: results/13/sac_multi/seed0/test_steps.csv (8304 rows = 173 days x 48)
              + results/13/rule/seed0/test_steps.csv ...  ->  one DataFrame"""
     frames = []
-    for csv in sorted((Path(results_root) / str(feeder)).glob("*/seed*/test_steps.csv")):
+    for csv in sorted((Path(results_root) / str(feeder)).glob(f"*/seed*/{split}_steps.csv")):
         df = pd.read_csv(csv)
         df["method"] = csv.parent.parent.name                    # folder names are the truth
         df["seed"] = int(csv.parent.name.replace("seed", ""))
@@ -126,13 +141,17 @@ def daily_metrics(steps: pd.DataFrame) -> pd.DataFrame:
     Example row:
         method sac_multi, seed 0, day 403, cost_usd 5120.4, loss_kwh 498.2,
         curt_kwh 35.0, switch_ops 6, viol_steps_pct 4.2, viol_mag 0.31, v_min 0.962
-    where viol_steps_pct = % of the 48 steps with at least one node outside 1 +/- 0.05 pu"""
+    where viol_steps_pct = % of the 48 steps with at least one node outside 1 +/- 0.05 pu
+    and   return_usd = -(cost + C_SW * switch_ops + C_V * viol_mag), the unscaled return of
+          reward (1) with w = [1, 1, 1] (= sum of r_vec * reward_scale for cost-reward runs)"""
     df = steps.copy()
     curt_cols = [c for c in df.columns if c.startswith("p_curt_kw_")]
     df["curt_kw"] = df[curt_cols].sum(axis=1) if curt_cols else 0.0
     df["viol_step"] = (df["n_viol"] > 0).astype(float)
+    df["ret_usd"] = -(df["cost_usd"] + C_SW * df["n_switch"] + C_V * df["viol_mag"])
     g = df.groupby(["method", "seed", "day"])
     out = pd.DataFrame({
+        "return_usd": g["ret_usd"].sum(),
         "cost_usd": g["cost_usd"].sum(),
         "loss_kwh": g["loss_kw"].sum() * DT_H,
         "curt_kwh": g["curt_kw"].sum() * DT_H,
@@ -145,6 +164,7 @@ def daily_metrics(steps: pd.DataFrame) -> pd.DataFrame:
 
 
 METRICS = [  # (column, title in tables/figures)
+    ("return_usd", "Return ($/day)"),
     ("cost_usd", "Cost ($/day)"),
     ("loss_kwh", "Loss (kWh/day)"),
     ("curt_kwh", "Curtailed (kWh/day)"),
@@ -174,22 +194,95 @@ def summarize(daily: pd.DataFrame) -> pd.DataFrame:
     return s.sort_values("_o").drop(columns="_o").reset_index(drop=True)
 
 
-def write_table(summary: pd.DataFrame, out_dir: Path) -> None:
-    """Main results table as CSV and LaTeX ("mean ± std" cells).
+def figures_root(results_root) -> Path:
+    """Where the tables/figures of a results root go: a folder figures/ NEXT TO results/.
+    Examples:  results          -> figures
+               results/pilot2   -> figures/pilot2      (a tag, train.py --tag pilot2)
+               results/mock     -> figures/mock
+               results_demo     -> figures/results_demo   (any root outside results/)"""
+    r = Path(results_root).resolve()
+    main = (ROOT / "results").resolve()
+    if r == main:
+        return ROOT / "figures"
+    if main in r.parents:
+        return ROOT / "figures" / r.relative_to(main)
+    return ROOT / "figures" / r.name
+
+
+def cell(summary_row, col: str) -> str:
+    """'mean ± std' text of one metric. Example: cost 7875.2, std 0 -> '7875 ± 0'"""
+    fmt = "{:.0f}" if col in ("cost_usd", "return_usd") else "{:.1f}" if col != "viol_mag" else "{:.3f}"
+    return f"{fmt.format(summary_row[f'{col}_mean'])} ± {fmt.format(summary_row[f'{col}_std'])}"
+
+
+def text_table(title: str, columns, blocks) -> str:
+    """Fixed-width text table, grouped in blocks separated by dashed lines.
+    columns: header names; the first two are the group and the method (left aligned),
+             the others are right aligned.
+    blocks : [(group name, [[method, cell, cell, ...], ...]), ...]; the group name is
+             written on the first row of its block only.
+    Example:
+        ==========================================================
+          MAIN RESULTS | feeder = 13 | split = test | 2026-12-06 14:00:00
+        ==========================================================
+         Group      Method        Cost ($/day)   Seeds
+        ----------------------------------------------------------
+         Baseline   Rule-based        7875 ± 0       1
+                    DQN              8166 ± 39       5
+        ----------------------------------------------------------"""
+    rows = [[g if i == 0 else ""] + list(r) for g, rs in blocks for i, r in enumerate(rs)]
+    widths = [max(len(str(x)) for x in [columns[j]] + [r[j] for r in rows]) for j in range(len(columns))]
+
+    def line(vals):
+        out = []
+        for j, (v, w) in enumerate(zip(vals, widths)):
+            out.append(f"{v:<{w}}" if j < 2 else f"{v:>{w}}")
+        return " " + "   ".join(out)
+
+    head = line(columns)
+    width = max(len(head) + 1, len(title) + 4)
+    lines = ["=" * width, f"  {title} | {time.strftime('%Y-%m-%d %H:%M:%S')}", "=" * width, head, "-" * width]
+    for g, rs in blocks:
+        for i, r in enumerate(rs):
+            lines.append(line([g if i == 0 else ""] + list(r)))
+        lines.append("-" * width)
+    return "\n".join(lines) + "\n"
+
+
+def save_text(text: str, out_dir: Path, name: str) -> None:
+    with open(out_dir / name, "w") as f:
+        f.write(text)
+    print(text, end="")
+    print(f"  wrote {out_dir / name}")
+
+
+def group_of(method: str) -> str:
+    """Block of a method in the summary table. Examples: 'rule' -> 'Baseline',
+    'ppo_multi_w3-4' -> 'PPO', 'sac_single' -> 'SAC'"""
+    b = base_method(method)
+    return "Baseline" if b in ("rule", "dqn") else b.split("_")[0].upper()
+
+
+def write_table(summary: pd.DataFrame, out_dir: Path, feeder="13", split="test") -> None:
+    """Main results table: every method, every metric, as fixed-width text (summary_table.txt,
+    blocks Baseline / PPO / SAC) and LaTeX (summary_table.tex), "mean ± std" cells.
     Example LaTeX row:  SAC multi & 5090 $\\pm$ 42 & 498.2 $\\pm$ 3.1 & ... \\\\"""
     table = pd.DataFrame({"Method": [label(m) for m in summary["method"]]})
     for col, title in METRICS:
-        fmt = "{:.0f}" if col == "cost_usd" else "{:.1f}" if col != "viol_mag" else "{:.3f}"
-        table[title] = [f"{fmt.format(m)} ± {fmt.format(s)}"
-                        for m, s in zip(summary[f"{col}_mean"], summary[f"{col}_std"])]
+        table[title] = [cell(r, col) for _, r in summary.iterrows()]
     table["Seeds"] = summary["n_seeds"].values
-    table.to_csv(out_dir / "summary_table.csv", index=False)
+    blocks = {}
+    for (_, r), (_, t) in zip(summary.iterrows(), table.iterrows()):
+        blocks.setdefault(group_of(r["method"]), []).append([str(v) for v in t.values])
+    order = ["Baseline", "PPO", "SAC"]
+    blocks = [(g, blocks[g]) for g in order + sorted(set(blocks) - set(order)) if g in blocks]
+    save_text(text_table(f"SUMMARY | feeder = {feeder} | split = {split}",
+                         ["Group"] + list(table.columns), blocks), out_dir, "summary_table.txt")
     tex = table.copy()
     for _, title in METRICS:
         tex[title] = tex[title].str.replace("±", r"$\pm$", regex=False)
     with open(out_dir / "summary_table.tex", "w") as f:
         f.write(tex.to_latex(index=False, escape=False, column_format="l" + "c" * (len(tex.columns) - 1)))
-    print(table.to_string(index=False))
 
 
 # =============================================================================
@@ -215,112 +308,72 @@ def save(fig, out_dir: Path, name: str) -> None:
     print(f"  wrote {out_dir / name}.png/.pdf")
 
 
-def fmt_value(v: float) -> str:
-    """Short bar label. Examples: 5318.2 -> '5,318',  72.66 -> '72.7',  0.0123 -> '0.012'"""
-    if abs(v) >= 100:
-        return f"{v:,.0f}"
-    if abs(v) >= 1:
-        return f"{v:.1f}"
-    return f"{v:.2g}"
-
-
-def bar_panels(summary: pd.DataFrame, methods, metrics, title: str):
-    """Small multiples: one panel per metric, one bar per method, error bar = std
-    over seeds. Every panel has its own y-axis (never two scales on one axis).
-    Value labels are drawn only when there are <= 4 bars; the exact numbers of
-    every method are always in summary_table.csv / .tex.
-    Example: methods [rule, dqn, ppo_multi, sac_multi] x metrics [cost, viol %, switching]
-             -> 1 row of 3 panels, 4 bars each, method names under the bars."""
-    s = summary.set_index("method")
-    methods = [m for m in methods if m in s.index]
-    width = 2.3 if len(methods) <= 4 else 2.9               # more bars -> wider panels
-    fig, axes = plt.subplots(1, len(metrics), figsize=(width * len(metrics), 2.4))
-    axes = np.atleast_1d(axes)
-    x = np.arange(len(methods))
-    for ax, (col, ttl) in zip(axes, metrics):
-        mean = s.loc[methods, f"{col}_mean"].values
-        std = s.loc[methods, f"{col}_std"].values
-        ax.bar(x, mean, width=0.72, color=[color(m) for m in methods],
-               edgecolor="white", linewidth=1.5)
-        ax.errorbar(x, mean, yerr=std, fmt="none", ecolor=TEXT2, elinewidth=0.9, capsize=2.5)
-        for xi, mi, si in zip(x, mean, std) if len(methods) <= 4 else []:   # labels only for <= 4 bars
-            ax.annotate(fmt_value(mi), (xi, mi + si), xytext=(0, 2), textcoords="offset points",
-                        ha="center", va="bottom", fontsize=7, color=TEXT)
-        ax.set_title(ttl, loc="left", color=TEXT)
-        ax.set_xticks(x, [LABELS.get(m, m) for m in methods], rotation=35, ha="right")
-        ax.margins(y=0.15)
-    fig.suptitle(title, x=0.01, ha="left", fontsize=10, color=TEXT)
-    fig.tight_layout()
-    return fig
-
-
 # =============================================================================
 # 5. THE FIGURES
 # =============================================================================
-def fig_main(summary, out_dir, feeder):
-    """Rule-based vs DQN vs hybrid PPO vs hybrid SAC on the test days."""
-    if not any(m in set(summary["method"]) for m in MAIN_METHODS):
-        return print("  fig_main: no runs yet, skipped")
-    fig = bar_panels(summary, MAIN_METHODS,
-                     [("cost_usd", "Cost ($/day)"), ("viol_steps_pct", "Violation steps (%)"),
-                      ("switch_ops", "Switching (ops/day)")],
-                     f"IEEE {feeder}-bus, test days (mean ± std over seeds)")
-    save(fig, out_dir, "fig_main")
+TABLE_METRICS = [("return_usd", "Return ($/day)"), ("cost_usd", "Cost ($/day)"), ("viol_steps_pct", "Violation steps (%)"),
+                 ("switch_ops", "Switching (ops/day)")]
 
 
-def fig_critic_ablation(summary, out_dir, feeder):
-    """Multi-critic with scaling vs single critic vs multi-critic without scaling."""
-    present = [m for m in ABLATION_METHODS if m in set(summary["method"])]
+def _rows(s, methods, metrics, names=None):
+    """[[name, cell, cell, ..., seeds], ...] for the methods present in the summary s (indexed by method)."""
+    return [[(names or {}).get(m, label(m))] + [cell(s.loc[m], c) for c, _ in metrics] + [str(int(s.loc[m, "n_seeds"]))]
+            for m in methods if m in s.index]
+
+
+def table_main(summary, out_dir, feeder, split="test"):
+    """Rule-based vs DQN vs hybrid PPO vs hybrid SAC (was fig_main): cost, violation steps,
+    switching, mean ± std over seeds."""
+    s = summary.set_index("method")
+    rows = _rows(s, MAIN_METHODS, TABLE_METRICS)
+    if not rows:
+        return print("  table_main: no runs yet, skipped")
+    cols = ["Group", "Method"] + [t for _, t in TABLE_METRICS] + ["Seeds"]
+    save_text(text_table(f"MAIN RESULTS | feeder = {feeder} | split = {split}", cols, [("Main", rows)]),
+              out_dir, "table_main.txt")
+
+
+def table_critic_ablation(summary, out_dir, feeder, split="test"):
+    """Multi-critic with scaling vs single critic vs multi-critic without scaling (was
+    fig_critic_ablation), one block per algorithm."""
+    s = summary.set_index("method")
+    present = [m for m in ABLATION_METHODS if m in s.index]
     if len(present) < 2:
-        return print("  fig_critic_ablation: needs >= 2 of", ABLATION_METHODS, "- skipped")
-    fig = bar_panels(summary, ABLATION_METHODS,
-                     [("cost_usd", "Cost ($/day)"), ("viol_steps_pct", "Violation steps (%)"),
-                      ("switch_ops", "Switching (ops/day)")],
-                     f"Critic ablation, IEEE {feeder}-bus")
-    save(fig, out_dir, "fig_critic_ablation")
+        return print("  table_critic_ablation: needs >= 2 of", ABLATION_METHODS, "- skipped")
+    blocks = [(algo.upper(), _rows(s, [f"{algo}_multi", f"{algo}_single", f"{algo}_noscale"], TABLE_METRICS))
+              for algo in ("ppo", "sac")]
+    cols = ["Group", "Method"] + [t for _, t in TABLE_METRICS] + ["Seeds"]
+    save_text(text_table(f"CRITIC ABLATION | feeder = {feeder} | split = {split}", cols,
+                         [b for b in blocks if b[1]]), out_dir, "table_critic_ablation.txt")
 
 
-def fig_loss_ablation(summary, out_dir, feeder):
-    """For each method with a '_loss' twin: reward (1) (solid) vs loss-only reward
-    (same colour, lighter and hatched).
-    Example: sac_multi vs sac_multi_loss on cost, loss and violations."""
+def table_loss_ablation(summary, out_dir, feeder, split="test"):
+    """For each method with a '_loss' twin: reward (1) vs loss-only reward (was
+    fig_loss_ablation), on cost, network loss and violation steps.
+    Example block:  SAC multi | reward (1) ... / loss-only reward ..."""
     s = summary.set_index("method")
     pairs = [(m[:-5], m) for m in s.index if m.endswith("_loss") and m[:-5] in s.index]
     if not pairs:
-        return print("  fig_loss_ablation: no '<method>_loss' runs yet, skipped")
-    metrics = [("cost_usd", "Cost ($/day)"), ("loss_kwh", "Loss (kWh/day)"),
+        return print("  table_loss_ablation: no '<method>_loss' runs yet, skipped")
+    metrics = [("return_usd", "Return ($/day)"), ("cost_usd", "Cost ($/day)"), ("loss_kwh", "Loss (kWh/day)"),
                ("viol_steps_pct", "Violation steps (%)")]
-    fig, axes = plt.subplots(1, len(metrics), figsize=(2.3 * len(metrics), 2.4))
-    x = np.arange(len(pairs))
-    w = 0.36
-    for ax, (col, ttl) in zip(axes, metrics):
-        for j, (full, loss) in enumerate(pairs):
-            for k, (m, alpha, hatch) in enumerate([(full, 1.0, None), (loss, 0.45, "///")]):
-                mean, std = s.loc[m, f"{col}_mean"], s.loc[m, f"{col}_std"]
-                ax.bar(j + (k - 0.5) * w, mean, width=w, color=color(full), alpha=alpha,
-                       hatch=hatch, edgecolor="white", linewidth=1.5)
-                ax.errorbar(j + (k - 0.5) * w, mean, yerr=std, fmt="none", ecolor=TEXT2,
-                            elinewidth=0.9, capsize=2.5)
-        ax.set_title(ttl, loc="left", color=TEXT)
-        ax.set_xticks(x, [LABELS.get(f, f) for f, _ in pairs])
-        ax.margins(y=0.15)
-    handles = [plt.Rectangle((0, 0), 1, 1, facecolor=TEXT2),
-               plt.Rectangle((0, 0), 1, 1, facecolor=TEXT2, alpha=0.45, hatch="///", edgecolor="white")]
-    fig.legend(handles, ["reward (1)", "loss-only reward"], loc="upper right", ncol=2)
-    fig.suptitle(f"Loss-only ablation, IEEE {feeder}-bus", x=0.01, ha="left", fontsize=10)
-    fig.tight_layout(rect=(0, 0, 1, 0.93))
-    save(fig, out_dir, "fig_loss_ablation")
+    blocks = [(LABELS.get(full, full), _rows(s, [full, loss], metrics,
+                                              {full: "reward (1)", loss: "loss-only reward"}))
+              for full, loss in pairs]
+    cols = ["Group", "Reward"] + [t for _, t in metrics] + ["Seeds"]
+    save_text(text_table(f"LOSS-ONLY ABLATION | feeder = {feeder} | split = {split}", cols, blocks),
+              out_dir, "table_loss_ablation.txt")
 
 
 def fig_tradeoff(summary, out_dir, feeder, base_w3: float = 1.0):
     """Cost vs voltage violation as the voltage weight w3 changes.
     Points of one method: its base run (w3 = base_w3) and its '_w3-<v>' runs,
-    joined in order of w3 and labelled with the w3 value. Rule-based is one
-    reference point. Lower-left is better."""
+    joined in order of w3 and labelled with the w3 value; multi-critic solid,
+    single-critic dashed. Rule-based is one reference point. Lower-left is better."""
     s = summary.set_index("method")
     fig, ax = plt.subplots(figsize=(3.6, 2.8))
     drawn = False
-    for base in ("ppo_multi", "sac_multi"):
+    for base in ("ppo_multi", "sac_multi", "ppo_single", "sac_single"):
         pts = []
         if base in s.index:
             pts.append((base_w3, base))
@@ -333,6 +386,7 @@ def fig_tradeoff(summary, out_dir, feeder, base_w3: float = 1.0):
         ax.errorbar(xs, ys, xerr=[s.loc[m, "viol_mag_std"] for _, m in pts],
                     yerr=[s.loc[m, "cost_usd_std"] for _, m in pts],
                     color=color(base), marker="o", markersize=6, capsize=2,
+                    linestyle="--" if base.endswith("_single") else "-",
                     markeredgecolor="white", markeredgewidth=1.2, label=LABELS[base])
         for (w3, _), xi, yi in zip(pts, xs, ys):
             ax.annotate(f"w3={w3:g}", (xi, yi), xytext=(4, 4), textcoords="offset points",
@@ -354,7 +408,7 @@ def fig_tradeoff(summary, out_dir, feeder, base_w3: float = 1.0):
     save(fig, out_dir, "fig_tradeoff")
 
 
-def fig_example_day(steps, summary, out_dir, feeder, day=None, seed=0, methods=None):
+def fig_example_day(steps, summary, out_dir, feeder, day=None, seed=0, methods=None, split="test"):
     """One test day, every half-hour: price, tap of the first regulator, SOC and
     power of the first battery, diesel power. Rule-based vs the learned method
     with the lowest mean cost (or the methods given).
@@ -389,7 +443,7 @@ def fig_example_day(steps, summary, out_dir, feeder, day=None, seed=0, methods=N
     fig.legend(handles, names, loc="upper right", ncol=len(names), bbox_to_anchor=(1.0, 0.985))
     axes[-1].set_xlabel("Hour of day")
     axes[-1].set_xticks(range(0, 25, 4))
-    fig.suptitle(f"Test day {day}, IEEE {feeder}-bus", x=0.01, ha="left", fontsize=10)
+    fig.suptitle(f"{split.capitalize()} day {day}, IEEE {feeder}-bus", x=0.01, ha="left", fontsize=10)
     fig.tight_layout(rect=(0, 0, 1, 0.97))
     save(fig, out_dir, "fig_example_day")
 
@@ -397,23 +451,26 @@ def fig_example_day(steps, summary, out_dir, feeder, day=None, seed=0, methods=N
 # =============================================================================
 # 6. MAIN
 # =============================================================================
-def make_all(results_root: Path, feeder: str, out_dir: Path = None, day=None):
+def make_all(results_root: Path, feeder: str, out_dir: Path = None, day=None, split: str = "test"):
+    """Tables and figures of one results root, written to figures_root(results_root)/<feeder>/.
+    split "val" reads val_steps.csv and writes to .../<feeder>_val/ (test outputs untouched)."""
     style()
-    steps = load_steps(results_root, feeder)
+    steps = load_steps(results_root, feeder, split)
     if steps.empty:
-        return print(f"no test_steps.csv found under {Path(results_root) / str(feeder)}")
-    out_dir = Path(out_dir or Path(results_root) / "figures" / str(feeder))
+        return print(f"no {split}_steps.csv found under {Path(results_root) / str(feeder)}")
+    sub = str(feeder) if split == "test" else f"{feeder}_{split}"
+    out_dir = Path(out_dir or figures_root(results_root) / sub)
     out_dir.mkdir(parents=True, exist_ok=True)
     daily = daily_metrics(steps)
     summary = summarize(daily)
     daily.to_csv(out_dir / "daily_metrics.csv", index=False)
-    print(f"feeder {feeder}: {steps['method'].nunique()} methods, {len(steps)} test steps")
-    write_table(summary, out_dir)
-    fig_main(summary, out_dir, feeder)
-    fig_critic_ablation(summary, out_dir, feeder)
-    fig_loss_ablation(summary, out_dir, feeder)
+    print(f"feeder {feeder}: {steps['method'].nunique()} methods, {len(steps)} {split} steps")
+    write_table(summary, out_dir, feeder, split)
+    table_main(summary, out_dir, feeder, split)
+    table_critic_ablation(summary, out_dir, feeder, split)
+    table_loss_ablation(summary, out_dir, feeder, split)
     fig_tradeoff(summary, out_dir, feeder)
-    fig_example_day(steps, summary, out_dir, feeder, day=day)
+    fig_example_day(steps, summary, out_dir, feeder, day=day, split=split)
 
 
 def make_demo_results(root: Path, n_days: int = 5, seeds=(0, 1, 2)) -> None:
@@ -452,7 +509,9 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--feeder", default="13")
     ap.add_argument("--results", default=str(ROOT / "results"))
-    ap.add_argument("--day", type=int, default=None, help="test day for fig_example_day")
+    ap.add_argument("--day", type=int, default=None, help="day for fig_example_day")
+    ap.add_argument("--split", choices=("test", "val"), default="test",
+                    help="val: read val_steps.csv (evaluate.py --split val), write .../<feeder>_val/")
     ap.add_argument("--demo", action="store_true", help="make fake results and draw them")
     args = ap.parse_args()
     if args.demo:
@@ -460,4 +519,4 @@ if __name__ == "__main__":
         make_demo_results(demo_root)
         make_all(demo_root, "13")
     else:
-        make_all(Path(args.results), args.feeder, day=args.day)
+        make_all(Path(args.results), args.feeder, day=args.day, split=args.split)

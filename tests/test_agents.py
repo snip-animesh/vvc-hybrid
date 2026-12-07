@@ -118,7 +118,7 @@ def mean_return(policy, env, days=EVAL_DAYS) -> float:
 # -----------------------------------------------------------------------------
 def test_mock_matches_real_spec():
     """Mock and real env share the exact same shapes.
-    Example: MockVVCEnv("13").vvc_spec == SPEC_13 (obs 20, disc (33, 2, 2), cont 4; NEW 2026-12-07: was obs 15)"""
+    Example: MockVVCEnv("13").vvc_spec == SPEC_13 (obs 20, disc (33, 2, 2), cont 4)"""
     assert MockVVCEnv("13").vvc_spec == SPEC_13
     assert MockVVCEnv("123").vvc_spec == SPEC_123
 
@@ -284,3 +284,48 @@ def test_make_agent(method, base_cfg):
         agent_class(method)                                    # skip if its class is missing
     agent = pkg.make_agent(method, SPEC_13, copy.deepcopy(base_cfg), 0)
     assert isinstance(agent, BaseAgent) and agent.method == method
+
+
+# -----------------------------------------------------------------------------
+# 5. term-scale suffix "_tsv-<f>" (experiment B, 2026-12-06)
+# -----------------------------------------------------------------------------
+def test_tsv_suffix_is_the_plain_method(base_cfg):
+    """'_tsv-<f>' is handled by the env only: same agent class and same weights w
+    as the plain method. Example: 'sac_single_tsv-4' -> base 'sac_single', w = base w."""
+    from agents import base_method
+    from agents.networks import method_options
+    assert base_method("sac_single_tsv-4") == "sac_single"
+    assert base_method("ppo_multi_tsv-0.25") == "ppo_multi"
+    cfg = copy.deepcopy(base_cfg)
+    cfg["method"] = "ppo_noscale"
+    w_plain = method_options(cfg)["w"]
+    cfg["method"] = "ppo_noscale_tsv-4"
+    assert method_options(cfg)["w"] == w_plain
+
+
+def test_mock_term_scale():
+    """term_scale multiplies r_vec (r = r_vec.sum()), the other info values do not change.
+    Example: term_scale [1, 1, 4] -> r_vec[2] four times the plain one."""
+    plain, scaled = MockVVCEnv("13"), MockVVCEnv("13", term_scale=[1.0, 1.0, 4.0])
+    assert np.allclose(plain.term_scale, 1.0)
+    o1, _ = plain.reset(seed=5)
+    o2, _ = scaled.reset(seed=5)
+    rng = np.random.default_rng(0)
+    for _ in range(20):
+        a = random_action(SPEC_13, rng)
+        _, r1, *_, i1 = plain.step(a)
+        _, r2, *_, i2 = scaled.step(a)
+        assert np.allclose(i2["r_vec"], i1["r_vec"] * [1.0, 1.0, 4.0])
+        assert abs(r2 - float(i2["r_vec"].sum())) < 1e-5
+        assert i2["cost_usd"] == i1["cost_usd"] and i2["viol_mag"] == i1["viol_mag"]
+
+
+def test_train_refuses_tsv_without_term_scale():
+    """train.check_term_scale: a '_tsv-<f>' run stops if the env does not scale as asked."""
+    from train import check_term_scale
+    check_term_scale("sac_multi", MockVVCEnv("13"))                       # plain: nothing to check
+    check_term_scale("sac_multi_tsv-4", MockVVCEnv("13", term_scale=[1, 1, 4]))
+    with pytest.raises(RuntimeError):
+        check_term_scale("sac_multi_tsv-4", MockVVCEnv("13"))             # not scaled
+    with pytest.raises(RuntimeError):
+        check_term_scale("sac_multi_tsv-4", object())                     # no term_scale at all

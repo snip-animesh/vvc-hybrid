@@ -17,6 +17,9 @@ Modes:
                             Used by the rule-based baseline.
     reward_mode="cost"    : reward (1) of the proposal
     reward_mode="loss"    : loss-only ablation (cost term = price of losses)
+    term_scale=[a, b, c]  : r_vec multiplied term by term (default None = [1, 1, 1]);
+                            "_tsv-<f>" methods, term-scale invariance test (2026-12-06).
+                            Only r_vec / r change; cost_usd, n_switch, viol_mag ... do not.
 
 Self-test (run from the vvc-hybrid folder):
     python -m envs.vvc_der_env
@@ -74,7 +77,8 @@ class VVCDEREnv(gym.Env):
     # SETUP
     # =========================================================================
     def __init__(self, feeder: str = "13", split: str = "train", cfg: dict = None,
-                 reward_mode: str = None, builtin_control: bool = False):
+                 reward_mode: str = None, builtin_control: bool = False,
+                 term_scale=None):                         # NEW 2026-12-06 (Lu, experiment B)
         super().__init__()
         self.feeder = str(feeder)
         self.cfg = cfg if cfg is not None else load_config()
@@ -82,6 +86,10 @@ class VVCDEREnv(gym.Env):
         self.reward_mode = reward_mode or ecfg.get("reward_mode", "cost")
         assert self.reward_mode in ("cost", "loss"), "reward_mode must be 'cost' or 'loss'"
         self.builtin_control = bool(builtin_control)
+        # NEW 2026-12-06 (Lu, experiment B): factors for (cost, switch, volt) of r_vec; None = no scaling
+        self.term_scale = np.asarray([1.0, 1.0, 1.0] if term_scale is None else term_scale,
+                                     dtype=np.float32)
+        assert self.term_scale.shape == (N_OBJ,), "term_scale needs one factor per objective"
 
         # ---- the contract ----
         self.vvc_spec = make_spec(self.feeder)
@@ -457,6 +465,7 @@ class VVCDEREnv(gym.Env):
             r_vec[2] = -self.c["c_v"] * viol_mag / self.scale
         else:
             r_vec[OBJ_VOLT] = -self.fail_penalty                   # power flow collapsed
+        r_vec *= self.term_scale                                   # [1, 1, 1] unless "_tsv-<f>"
         r = float(r_vec.sum())
 
         # ---- battery SOC update (in Python; OpenDSS does not track it here) ----

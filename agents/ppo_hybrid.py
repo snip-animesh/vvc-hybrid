@@ -25,6 +25,9 @@ ADVANTAGE  GAE(lambda) for every head. A step that ends a day (truncated)
             ppo_noscale : A = sum_i w_i A^(i), then standardised as a whole
             ppo_single  : A = A of r_w, standardised (standard PPO)
         Statistics are taken over the whole rollout, not per minibatch.
+        update() logs adv_std_<i> = std(A^(i)) over the rollout, BEFORE the floor
+        (one per critic head; = the sigma_i of eq. (2) for ppo_multi unless the
+        floor 0.01 * max binds), so the per-term scaling can be inspected.
 
 LOSS    -min(ratio * A, clip(ratio, 1 +/- clip) * A)
         + vf_coef * mean over heads of (V^(i) - return^(i))^2
@@ -182,6 +185,7 @@ class HybridPPO(BaseAgent):
         rew = rvec if self.multi else (rvec * self.w).sum(1, keepdims=True)
         adv_heads, ret = self._gae(rew.astype(np.float32), v, v_next)
         adv = self._combine(adv_heads)
+        adv_std = adv_heads.std(0)                                  # per-term sigma, before the floor
 
         disc = torch.as_tensor(self.buf_disc[:n], device=self.device)
         u, logp_old = self._tensor(self.buf_u[:n]), self._tensor(self.buf_logp[:n])
@@ -223,6 +227,8 @@ class HybridPPO(BaseAgent):
         logs = {k: float(np.mean(v)) for k, v in stats.items()}
         logs["log_std_mean"] = float(self.actor.log_std.mean().item())
         logs["v_mean"] = float(v.mean())
+        for i, sd in enumerate(adv_std):                            # 2026-12-06: per-term sigma
+            logs[f"adv_std_{i}"] = float(sd)
         return logs
 
     # ---------------------------------------------------------------- save/load

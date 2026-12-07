@@ -16,14 +16,17 @@ Every run writes to  results/<feeder>/<method>/seed<k>/  (common/spec.py section
     eval_log.csv      one row per evaluation       (plots/train_curves.run_eval)
     update_log.csv    mean of agent.update() numbers between evaluations (debugging only)
     model.pt          the agent at the end of training (not for rule)
+    model_best.pt     the agent at the evaluation with the lowest val score (see val_score);
+                      evaluate.py tests this one by default (--model final -> model.pt)
     train.log         every progress line of this run, each line with its time
                       (and the full traceback if the run crashed)
-and one log of the whole command:  logs/train_<method>_f<feeder>_s<seeds>.log
+and one log of the whole command:  logs/<feeder>/train_<method>_f<feeder>_s<seeds>.log
 
 TAGS keep side experiments away from the final results (names never contain a time):
-    --tag pilot   -> results/pilot/<feeder>/...   and logs/pilot/...
+    --tag pilot   -> results/pilot/<feeder>/...   and logs/pilot/<feeder>/...
     --mock        -> tag "mock" (or "mock_<tag>"): results/mock/..., logs/mock/...
-    no tag        -> results/<feeder>/...  and logs/  (the final experiments)
+    no tag        -> results/<feeder>/...  and logs/<feeder>/  (the final experiments)
+logs/ mirrors results/; queue scripts write their nohup output into the same folder.
 Plot a tag with  --results results/pilot.
 
 RE-RUNS: running the same method + feeder + seed (+ tag) again REPLACES that run:
@@ -32,10 +35,12 @@ folder never mixes files of two runs. Command logs of the same name are replaced
 
 The loop is exactly the one of common/agent_api.py:
     act -> env.step -> observe -> (update if ready) -> reset at the end of a day
-Evaluations run the agent deterministically on eval_days fixed days, evenly
-spaced over the VALIDATION split (NEW 2026-12-07; was the test split), at step 0,
-every eval_every steps and at the end. The eval_log columns keep their "test_"
-names (spec.py section 11), but the days are validation days.
+Evaluations run the agent deterministically on eval_days fixed VALIDATION days, evenly
+spaced over the "val" split (every 6th of days 0-402, see envs/profiles.split_days),
+at step 0, every eval_every steps and at the end. The test split is never touched
+here: it is used only once, by evaluate.py. (Column names in eval_log.csv still say
+"test_..." because they come from plots/train_curves.run_eval; config.json has
+"eval_split": "val".)
 The rule-based policy does not learn, so it is only evaluated once (env_step 0).
 
 OpenDSS has ONE engine per process, so parallel runs use separate processes
@@ -55,7 +60,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from common.spec import run_dir
+from common.spec import DT_H, run_dir
 from common.agent_api import NonLearningAgent
 from envs import make_env_for_method
 from envs.vvc_der_env import load_config
@@ -65,13 +70,41 @@ from plots.train_curves import episode_row, run_eval
 ROOT = Path(__file__).resolve().parent
 
 
-def pick_eval_days(test_days, n: int) -> np.ndarray:
-    """n test days evenly spaced over the test split, always the same.
-    Example: test days 403..575, n = 30 -> [403, 409, 415, ..., 575]"""
-    test_days = np.asarray(test_days)
-    if n >= len(test_days):
-        return test_days
-    return test_days[np.linspace(0, len(test_days) - 1, n).round().astype(int)]
+EVAL_SPLIT = "val"      # training-time evaluation split (never "test": no tuning on the test set)
+
+
+def pick_eval_days(days, n: int) -> np.ndarray:
+    """n days evenly spaced over the given split, always the same.
+    Example: the 68 val days, n = 30 -> 30 of them, first and last included."""
+    days = np.asarray(days)
+    if n >= len(days):
+        return days
+    return days[np.linspace(0, len(days) - 1, n).round().astype(int)]
+
+
+def val_score(ev: dict, cfg: dict, day_infos: list) -> float:
+    """Weighted daily objective of one evaluation, in $/day; LOWER is better.
+    Used to keep the best checkpoint (model_best.pt) on the val split:
+        score = w0 * first_term + w1 * c_sw * switches + w2 * c_v * viol_mag
+    with the run's own weights w (incl. the _w3-<v> override, agents.networks.method_options),
+    i.e. the same weighting as the reward. A '_tsv-<f>' run (voltage term scaled by f in the
+    reward) is scored WITHOUT f: the physical terms with the base weights, like its reference. first_term is what the run's REWARD sees:
+        reward_mode cost (normal runs): money cost_usd per day
+        reward_mode loss (_loss runs) : c_loss * network losses (kWh) per day -- the run never
+                                        sees the economic cost, not even for model selection
+    Example: cost 7140, 5.17 switches, 0.23 pu, w = [1, 0.5, 1], c_sw 37.5, c_v 187.5 -> 7280.1"""
+    from agents.networks import method_options
+    from envs import env_options_for_method
+    w = method_options(cfg)["w"]
+    c = cfg["env"]["cost"]
+    if env_options_for_method(cfg["method"])["reward_mode"] == "loss":
+        first = c["c_loss"] * float(np.mean([np.nansum([i["loss_kw"] for i in d]) * DT_H
+                                             for d in day_infos]))
+    else:
+        first = ev["test_cost_per_day"]
+    return float(w[0] * first
+                 + w[1] * c["c_sw"] * ev["test_switch_per_day"]
+                 + w[2] * c["c_v"] * ev["test_viol_mag"])
 
 
 def _write_csv(rows, path: Path) -> None:
@@ -143,9 +176,11 @@ def tagged_root(results: str, tag: str) -> str:
     return str(root / tag) if tag else str(root)
 
 
-def log_dir(tag: str) -> Path:
-    """logs/ for the final experiments, logs/<tag>/ for a tag."""
-    return ROOT / "logs" / tag if tag else ROOT / "logs"
+def log_dir(tag: str, feeder) -> Path:
+    """Command logs, same layout as results/: logs/<feeder>/ for the final experiments,
+    logs/<tag>/<feeder>/ for a tag. Example: ("pilot", "13") -> <project>/logs/pilot/13"""
+    base = ROOT / "logs" / tag if tag else ROOT / "logs"
+    return base / str(feeder)
 
 
 def run_one(method: str, feeder: str, seed: int, cfg: dict, results_root: str,
@@ -170,11 +205,24 @@ def run_one(method: str, feeder: str, seed: int, cfg: dict, results_root: str,
         return _train(method, feeder, seed, cfg, out, mock, tag, log)
 
 
+def check_term_scale(method: str, env) -> None:
+    """A '_tsv-<f>' run must really get a scaled voltage term: stop with a clear error
+    if the environment code does not support term_scale yet (patch not applied),
+    instead of silently training the plain method.
+    Example: method 'sac_multi_tsv-4' needs env.term_scale == [1, 1, 4]."""
+    m = re.search(r"_tsv-([0-9.]+)", method)
+    if not m:
+        return
+    got = getattr(env, "term_scale", None)
+    if got is None or not np.allclose(got, [1.0, 1.0, float(m.group(1))]):
+        raise RuntimeError(f"{method}: the environment has term_scale {got}, expected "
+                           f"[1, 1, {m.group(1)}] -- is patches/2026-12-06_term_scale_tsv.patch applied?")
+
+
 def _train(method, feeder, seed, cfg, out: Path, mock: bool, tag: str, log) -> Path:
     env = make_env_for_method(method, feeder, "train", cfg, mock=mock)
-    # eval_env = make_env_for_method(method, feeder, "test", cfg, mock=mock)   # OLD: learning curves measured on test days
-    eval_env = make_env_for_method(method, feeder, "val", cfg, mock=mock)      # NEW 2026-12-07: learning curves on validation days;
-                                                                               #   test days stay unseen until evaluate.py
+    eval_env = make_env_for_method(method, feeder, EVAL_SPLIT, cfg, mock=mock)
+    check_term_scale(method, env)
     agent = make_agent(method, env.vvc_spec, cfg, seed)          # sets cfg["method"]
     tr = cfg["train"]
     total, eval_every = int(tr["total_steps"]), int(tr["eval_every"])
@@ -182,23 +230,27 @@ def _train(method, feeder, seed, cfg, out: Path, mock: bool, tag: str, log) -> P
 
     with open(out / "config.json", "w") as f:
         json.dump({**cfg, "feeder": str(feeder), "seed": int(seed), "tag": tag, "mock": bool(mock),
-                   "device_used": agent.device, "eval_day_list": eval_days.tolist(),
+                   "device_used": agent.device, "eval_split": EVAL_SPLIT, "eval_day_list": eval_days.tolist(),
                    "started": now()}, f, indent=2)
     log(f"agent {type(agent).__name__} on {agent.device}, {len(env.days)} train days, "
-        f"eval days {eval_days.tolist()}")
+        f"eval days ({EVAL_SPLIT}) {eval_days.tolist()}")
     t0 = time.time()
 
     # ---- rule-based: nothing to train, one evaluation ----
     if isinstance(agent, NonLearningAgent):
         ev = run_eval(agent, eval_env, eval_days, 0)
         _write_csv([ev], out / "eval_log.csv")
-        log(f"evaluated on {len(eval_days)} test days: cost {ev['test_cost_per_day']:.1f} $/day, "
+        log(f"evaluated on {len(eval_days)} {EVAL_SPLIT} days: cost {ev['test_cost_per_day']:.1f} $/day, "
             f"viol {ev['test_viol_freq']:.1f}% ({time.time() - t0:.0f} s)")
         return out
 
     # ---- learning agents ----
     train_rows, eval_rows, update_rows, upd_buf = [], [], [], []
-    eval_rows.append(run_eval(agent, eval_env, eval_days, 0))
+    ev, day_infos = run_eval(agent, eval_env, eval_days, 0, with_infos=True)
+    ev["val_score"] = best_score = val_score(ev, cfg, day_infos)
+    eval_rows.append(ev)
+    best_step = 0
+    agent.save(str(out / "model_best.pt"))
     _write_csv(eval_rows, out / "eval_log.csv")
     obs, _ = env.reset(seed=seed)
     infos, episode = [], 0
@@ -218,8 +270,12 @@ def _train(method, feeder, seed, cfg, out: Path, mock: bool, tag: str, log) -> P
             obs = next_obs
 
         if step % eval_every == 0 or step == total:
-            ev = run_eval(agent, eval_env, eval_days, step)
+            ev, day_infos = run_eval(agent, eval_env, eval_days, step, with_infos=True)
+            ev["val_score"] = score = val_score(ev, cfg, day_infos)
             eval_rows.append(ev)
+            if score < best_score:
+                best_score, best_step = score, step
+                agent.save(str(out / "model_best.pt"))
             if upd_buf:
                 keys = upd_buf[-1].keys()
                 update_rows.append({"env_step": step, "n_updates": agent.n_updates,
@@ -231,8 +287,9 @@ def _train(method, feeder, seed, cfg, out: Path, mock: bool, tag: str, log) -> P
             el = time.time() - t0
             recent = np.mean([row["return"] for row in train_rows[-10:]]) if train_rows else float("nan")
             log(f"step {step}/{total} ep {episode} | train return (last 10) {recent:.2f} | "
-                f"test cost {ev['test_cost_per_day']:.1f} $/day, viol {ev['test_viol_freq']:.1f}%, "
-                f"switch {ev['test_switch_per_day']:.1f}/day | {el / 60:.1f} min, "
+                f"{EVAL_SPLIT} cost {ev['test_cost_per_day']:.1f} $/day, viol {ev['test_viol_freq']:.1f}%, "
+                f"switch {ev['test_switch_per_day']:.1f}/day, score {score:.0f} (best {best_score:.0f} @ {best_step}) | "
+                f"{el / 60:.1f} min, "
                 f"ETA {el / step * (total - step) / 60:.1f} min")
 
     agent.save(str(out / "model.pt"))
@@ -262,9 +319,9 @@ def main():
     ap.add_argument("--eval-days", type=int, default=None, help="override train.eval_days")
     ap.add_argument("--device", default=None, help="override train.device (cpu, cuda, cuda:1)")
     ap.add_argument("--mock", action="store_true",
-                    help="use envs/mock_env.py instead of OpenDSS (results/mock/, logs/mock/)")
+                    help="use envs/mock_env.py instead of OpenDSS (results/mock/, logs/mock/<feeder>/)")
     ap.add_argument("--tag", default=None,
-                    help="side experiment, e.g. pilot -> results/pilot/, logs/pilot/ (no time in it)")
+                    help="side experiment, e.g. pilot -> results/pilot/, logs/pilot/<feeder>/ (no time in it)")
     args = ap.parse_args()
     try:
         tag = resolve_tag(args.tag, args.mock)
@@ -303,7 +360,7 @@ def main():
             for s, d in zip(seeds, devices)]
     # one log of the whole command (each run also has its own train.log); same name -> replaced
     seed_txt = "-".join(str(s) for s in seeds)
-    session = log_dir(tag) / f"train_{args.method}_f{feeder}_s{seed_txt}.log"
+    session = log_dir(tag, feeder) / f"train_{args.method}_f{feeder}_s{seed_txt}.log"
     with RunLog(session) as log:
         log("command: python " + " ".join(sys.argv))
         log(f"tag '{tag}', seeds {list(seeds)}, jobs {args.jobs}, devices {devices}, results {root}")

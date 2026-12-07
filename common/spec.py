@@ -364,6 +364,7 @@ def check_info(info: dict) -> None:
 #   model.pt           saved agent (not for the rule-based policy)
 #   test_steps.csv     written by evaluate.py: one row per test step (INFO_KEYS + method, seed)
 #   test_summary.json  written by evaluate.py: metrics averaged over test days
+#   val_steps.csv, val_summary.json, val.log   same, by evaluate.py --split val (validation days)
 #
 # Method names: rule, dqn, ppo_multi, ppo_single, ppo_noscale,
 #               sac_multi, sac_single, sac_noscale
