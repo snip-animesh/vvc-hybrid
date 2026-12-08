@@ -349,3 +349,7 @@ RULES
                                   - fig_tradeoff: second panel switching (ops/day) vs voltage violation next to the
                                     cost panel (shared x axis), since w3 also moves switching (old sac_multi_w3-4:
                                     23.5 switches/day). Only this function changed; tables unchanged.
+                                  - Group 3 (voltage-weight sensitivity) queued, seed 0 only (Lu):
+                                    {ppo,sac}_{multi,single}_w3-{0.25,0.5,2,4}, 16 runs, tag b2, GPUs 0/1/3, PPO 600k,
+                                    SAC 300k; log logs/b2/13/queue_w3_s0.out, test + val eval and figures/b2/13 at the end.
+                                    w3 = 1 is the b2 group-1/2 run. Groups 4 and 5 and extra seeds not queued.
