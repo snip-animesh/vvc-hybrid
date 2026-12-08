@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 2026-12-06: batch 2, phase 3 = experiment B (term-scale invariance, next_experiments.md), tag b2, 13-bus.
+# 2026-12-06: batch 2, phase 3 = term-scale invariance (group 4 of experiment_plan.md), tag b2, 13-bus.
 # Voltage term of r_vec multiplied by f (suffix _tsv-<f>, patches/2026-12-06_term_scale_tsv.patch, applied):
 #   {ppo,sac}_{multi,single,noscale}_tsv-{4,0.25} x seeds 0-2 = 36 runs. PPO 600k, SAC 300k steps.
 #   References (f = 1): the phase-1 runs of the same methods; the w3 sweep (phase 2) for single / noscale.

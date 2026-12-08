@@ -337,3 +337,10 @@ RULES
                                   Checked (macOS, no data/): pytest tests/test_agents.py 39 passed (+3 skipped); mock
                                   train (ppo_multi_tsv-4, sac_single, dqn) + evaluate + both plot scripts run.
                                   NOT checked: the real-OpenDSS env tests (need data/).
+
+2026-12-07 | Lu | next_experiments.md -> experiment_plan.md | Renamed and rewritten as the plan of all five 13-bus
+                                  experiment groups (1 main, 2 ablation, 3 voltage-weight sensitivity, 4 term-scale
+                                  invariance, 5 sigma freeze, only if time allows): variable, methods, parameters,
+                                  expected result, status.
+                                  The names "experiment A / B" are no longer used (A = group 5, B = group 4).
+                                  References updated in agents/__init__.py and scripts/run_b2_tsv_13.sh (comments only).

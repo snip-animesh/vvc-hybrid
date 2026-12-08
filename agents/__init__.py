@@ -14,7 +14,7 @@ Method name -> class (the variant is read by the class from cfg["methods"]):
     + suffix "_loss" (loss-only reward, handled by the env) or "_w3-<v>"
       (voltage weight, handled by the agent), e.g. "sac_multi_w3-4",
       or "_tsv-<f>" (voltage term of r_vec multiplied by f, handled by the env;
-      experiment B of next_experiments.md), e.g. "sac_single_tsv-4"
+      term-scale invariance, group 4 of experiment_plan.md), e.g. "sac_single_tsv-4"
 
 Imports happen inside make_agent, so "import agents" stays cheap and the agent
 files can import agents.networks without a circular import.
