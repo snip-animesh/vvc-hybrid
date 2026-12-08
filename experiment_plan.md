@@ -139,13 +139,12 @@ Same steps, parameters and evaluation as group 1.
 **Question.** When the voltage weight w3 is changed, does multi move along the cost–violation trade-off
 smoothly and predictably, and does single do the same?
 
-**Variable.** w3 ∈ {0.25, 1, 4}; w1 = 1 and w2 = 0.5 stay fixed. w3 = 1 is the group-1/2 run. Suffix
+**Variable.** w3 ∈ {0.25, 0.5, 1, 2, 4}; w1 = 1 and w2 = 0.5 stay fixed. w3 = 1 is the group-1/2 run. Suffix
 `_w3-<v>`, read by the agent (`method_options`). Checkpoint selection uses the run's own w.
 
-**Methods.** `ppo_multi`, `ppo_single`, `sac_multi`, `sac_single`, each with `_w3-0.25` and `_w3-4`
-→ 8 new configurations. Same steps and parameters as group 1.
-- Seeds: to be decided. The earlier plan was 3.
-- Optional: extra points w3 = 0.5 and 2 for a smoother curve (not decided).
+**Methods.** `ppo_multi`, `ppo_single`, `sac_multi`, `sac_single`, each with `_w3-0.25`, `_w3-0.5`, `_w3-2`
+and `_w3-4` → 16 new configurations. Same steps and parameters as group 1.
+- Seeds: seed 0 first; the number of further seeds is to be decided. The earlier plan was 3.
 
 **Expected result.**
 - Higher w3 gives fewer violations and more cost and switching, for every method.
@@ -156,7 +155,8 @@ smoothly and predictably, and does single do the same?
 - Earlier observation (γ = 0.95): `sac_multi_w3-4` switched 23.5 times/day, more than `rule`. With w3 = 4 the
   switching σ grows and the effective switching weight falls to about 4×.
 
-**Status.** Code ready (`_w3-<v>` suffix). Not queued.
+**Status.** Seed 0 queued 2026-12-07 (`scripts/run_b2_w3_s0_13.sh`, tag `b2`, GPUs 0/1/3, log
+`logs/b2/13/queue_w3_s0.out`). Test and val evaluation and the figures (`fig_tradeoff`) run automatically at the end.
 
 ---
 
@@ -191,10 +191,16 @@ Measured as |Δ| / seed std per metric, in a cost-vs-violation plot with arrows 
 
 **Caveat: the σ floor.**
 - σᵢ ≥ 0.01·maxⱼ σⱼ. If 0.25·σ_volt falls below the floor, multi is no longer exactly invariant.
-- Early batch-2 values on npg3 (now lost) were close but not binding: SAC 0.113 vs floor 0.097 at ~100k
-  steps; PPO 0.155 vs 0.066.
-- Before running: check σ_volt late in training in the new batch-2 `sac_multi` / `ppo_multi`. If it binds,
-  decide then (control run with a lower floor, or report it).
+- Checked on the batch-2 seed-0 σ logs (2026-12-07, `figures/b2/13/sigma/sigma_trajectories.txt`,
+  0.25·σ_volt of the f = 1 run vs the floor):
+  - `ppo_multi`: does not bind (margin ≥ 1.6×, ~2.2× late in training).
+  - `sac_multi`: borderline late in training (margin 0.95–1.03× from ~200k steps, binds in 2 of 30 logged
+    intervals; at 300k 0.107 vs floor 0.111). σ_cost rises 8.2 → 11.1 while σ_volt falls 0.50 → 0.43.
+    When it binds, σ_volt is raised by ≤ ~5 %, so the effective voltage weight is ≤ ~5 % lower.
+  - f = 4 is not affected (4·σ_volt stays below σ_cost, so the floor does not change).
+- **Decision (Lu, 2026-12-07): keep the floor at 0.01 for group 4 and report this.** The deviation is
+  expected to be small compared with the seed std. In the report, state that `sac_multi_tsv-0.25` is
+  invariant only up to this ≤ ~5 % effect late in training, and check the σ logs of the actual tsv runs.
 
 **Status.** Code ready and checked on the real 13-bus env (2026-12-07): with the same day and actions, obs and
 physical info are identical and only r_vec[2] is multiplied by f. Not queued. The old queue script
