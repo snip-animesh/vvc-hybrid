@@ -344,3 +344,8 @@ RULES
                                   expected result, status.
                                   The names "experiment A / B" are no longer used (A = group 5, B = group 4).
                                   References updated in agents/__init__.py and scripts/run_b2_tsv_13.sh (comments only).
+
+2026-12-07 | Lu | plots/test_figures.py (Animesh's file, edited directly with Lu's OK), scripts/run_b2_w3_s0_13.sh |
+                                  - fig_tradeoff: second panel switching (ops/day) vs voltage violation next to the
+                                    cost panel (shared x axis), since w3 also moves switching (old sac_multi_w3-4:
+                                    23.5 switches/day). Only this function changed; tables unchanged.

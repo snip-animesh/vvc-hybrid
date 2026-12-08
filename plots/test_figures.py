@@ -366,12 +366,16 @@ def table_loss_ablation(summary, out_dir, feeder, split="test"):
 
 
 def fig_tradeoff(summary, out_dir, feeder, base_w3: float = 1.0):
-    """Cost vs voltage violation as the voltage weight w3 changes.
+    """Cost and switching vs voltage violation as the voltage weight w3 changes
+    (2026-12-07: right panel with switching added, Lu).
+    Two panels sharing the x axis (voltage violation, pu/day):
+        left : cost ($/day)          right: switching (ops/day)
     Points of one method: its base run (w3 = base_w3) and its '_w3-<v>' runs,
     joined in order of w3 and labelled with the w3 value; multi-critic solid,
     single-critic dashed. Rule-based is one reference point. Lower-left is better."""
     s = summary.set_index("method")
-    fig, ax = plt.subplots(figsize=(3.6, 2.8))
+    fig, axes = plt.subplots(1, 2, figsize=(7.2, 2.8), sharex=True)
+    panels = [("cost_usd", "Cost ($/day)"), ("switch_ops", "Switching (ops/day)")]
     drawn = False
     for base in ("ppo_multi", "sac_multi", "ppo_single", "sac_single"):
         pts = []
@@ -382,28 +386,30 @@ def fig_tradeoff(summary, out_dir, feeder, base_w3: float = 1.0):
             continue
         pts.sort()
         xs = [s.loc[m, "viol_mag_mean"] for _, m in pts]
-        ys = [s.loc[m, "cost_usd_mean"] for _, m in pts]
-        ax.errorbar(xs, ys, xerr=[s.loc[m, "viol_mag_std"] for _, m in pts],
-                    yerr=[s.loc[m, "cost_usd_std"] for _, m in pts],
-                    color=color(base), marker="o", markersize=6, capsize=2,
-                    linestyle="--" if base.endswith("_single") else "-",
-                    markeredgecolor="white", markeredgewidth=1.2, label=LABELS[base])
-        for (w3, _), xi, yi in zip(pts, xs, ys):
-            ax.annotate(f"w3={w3:g}", (xi, yi), xytext=(4, 4), textcoords="offset points",
-                        fontsize=7, color=TEXT2)
+        for ax, (col, _) in zip(axes, panels):
+            ys = [s.loc[m, f"{col}_mean"] for _, m in pts]
+            ax.errorbar(xs, ys, xerr=[s.loc[m, "viol_mag_std"] for _, m in pts],
+                        yerr=[s.loc[m, f"{col}_std"] for _, m in pts],
+                        color=color(base), marker="o", markersize=6, capsize=2,
+                        linestyle="--" if base.endswith("_single") else "-",
+                        markeredgecolor="white", markeredgewidth=1.2, label=LABELS[base])
+            for (w3, _), xi, yi in zip(pts, xs, ys):
+                ax.annotate(f"w3={w3:g}", (xi, yi), xytext=(4, 4), textcoords="offset points",
+                            fontsize=7, color=TEXT2)
         drawn = True
     if not drawn:
         plt.close(fig)
         return print("  fig_tradeoff: needs a base run and >= 1 '_w3-' run, skipped")
-    if "rule" in s.index:
-        ax.plot(s.loc["rule", "viol_mag_mean"], s.loc["rule", "cost_usd_mean"], marker="s",
-                markersize=7, color=color("rule"), linestyle="none", markeredgecolor="white",
-                label=LABELS["rule"])
-    ax.set_xlabel("Voltage violation (pu/day)")
-    ax.set_ylabel("Cost ($/day)")
-    ax.grid(True, axis="both")
-    ax.legend(loc="best")
-    ax.set_title(f"Cost-violation trade-off, IEEE {feeder}-bus", loc="left", color=TEXT)
+    for ax, (col, ylabel) in zip(axes, panels):
+        if "rule" in s.index:
+            ax.plot(s.loc["rule", "viol_mag_mean"], s.loc["rule", f"{col}_mean"], marker="s",
+                    markersize=7, color=color("rule"), linestyle="none", markeredgecolor="white",
+                    label=LABELS["rule"])
+        ax.set_xlabel("Voltage violation (pu/day)")
+        ax.set_ylabel(ylabel)
+        ax.grid(True, axis="both")
+    axes[0].legend(loc="best")
+    axes[0].set_title(f"Voltage-weight trade-off, IEEE {feeder}-bus", loc="left", color=TEXT)
     fig.tight_layout()
     save(fig, out_dir, "fig_tradeoff")
 
