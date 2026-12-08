@@ -8,8 +8,11 @@ Output  (figures/ sits NEXT TO results/, see figures_root(); a tag gets figures/
     figures/<feeder>/table_main.txt                   rule vs DQN vs PPO vs SAC
     figures/<feeder>/table_critic_ablation.txt        multi vs single vs no-scaling
     figures/<feeder>/table_loss_ablation.txt          reward (1) vs loss-only reward
-    figures/<feeder>/fig_tradeoff.png / .pdf          cost vs voltage, voltage-weight sweep
-    figures/<feeder>/fig_example_day.*                one test day, step by step
+    figures/<feeder>/fig_tradeoff.png                 cost vs voltage, voltage-weight sweep
+    figures/<feeder>/fig_return_breakdown.png         each method's -Return = cost + switching + voltage
+    figures/<feeder>/fig_cost_violation.png           cost + switching vs violation, iso-Return lines
+    figures/<feeder>/fig_daily_diff.png               per-day Return minus rule-based (box plots)
+    figures/<feeder>/fig_example_day.png              one typical test day, rule vs multi agents
     figures/<feeder>/daily_metrics.csv                one row per (method, seed, day)
 The .txt tables are fixed-width text, grouped in blocks, "mean ± std over seeds" cells.
 
@@ -40,6 +43,9 @@ import pandas as pd
 import yaml
 import matplotlib
 matplotlib.use("Agg")                      # draw to files, no window (works on the server)
+import matplotlib.colors
+import matplotlib.ticker
+import matplotlib.lines
 import matplotlib.pyplot as plt
 
 from common.spec import DT_H, EPISODE_LEN
@@ -54,19 +60,23 @@ C_SW, C_V = float(_COST["c_sw"]), float(_COST["c_v"])          # 37.5 $/step, 18
 # =============================================================================
 # 1. METHOD NAMES, LABELS AND COLOURS
 # =============================================================================
-# Colour follows the method everywhere (never its rank). The order below is a
-# palette checked for colour-blind separation of neighbouring bars; method
-# variants ("_loss", "_w3-...") use the colour of their base method.
+# Colour follows the method everywhere (never its rank). Okabe-Ito based palette (2026-12-07,
+# Lu: restyle), checked with the dataviz validator: lightness band, chroma and colour-blind
+# separation pass in METHOD_ORDER; rule-based is a neutral dark grey (the reference).
+# Second channel so colour is never alone: line style = critic variant (multi solid, single
+# dashed, no-scale dotted, loss-only dash-dot), marker = algorithm (rule square, DQN diamond,
+# PPO circle, SAC triangle). Variants ("_loss", "_w3-...") use the colour of their base method.
 METHOD_ORDER = ["rule", "dqn", "ppo_multi", "sac_multi",
                 "ppo_single", "sac_single", "ppo_noscale", "sac_noscale"]
-COLORS = {"rule": "#257de0", "dqn": "#f47230", "ppo_multi": "#00b894", "sac_multi": "#f2a600",
-          "ppo_single": "#ee7fac", "sac_single": "#008a17",
-          "ppo_noscale": "#6a4ce2", "sac_noscale": "#ec4647"}
+COLORS = {"rule": "#3b3b3b", "dqn": "#cc79a7", "ppo_multi": "#0072b2", "sac_multi": "#d55e00",
+          "ppo_single": "#56b4e9", "sac_single": "#e69f00",
+          "ppo_noscale": "#009e73", "sac_noscale": "#6b4c9a"}
 LABELS = {"rule": "Rule-based", "dqn": "DQN", "ppo_multi": "PPO multi", "sac_multi": "SAC multi",
           "ppo_single": "PPO single", "sac_single": "SAC single",
           "ppo_noscale": "PPO no-scale", "sac_noscale": "SAC no-scale"}
-NEUTRAL = "#9c9c9c"                         # loss-only bars, price line
-TEXT, TEXT2, GRID = "#191919", "#666666", "#e6e6e6"
+NEUTRAL = "#a6a6a6"                         # price line, iso-Return lines
+TEXT, TEXT2, GRID, AXIS = "#222222", "#5c5c5c", "#ececec", "#9e9e9e"
+FONT = ["Nimbus Sans", "Liberation Sans", "DejaVu Sans"]   # Helvetica metrics, as in IEEE figures
 
 MAIN_METHODS = ["rule", "dqn", "ppo_multi", "sac_multi"]
 ABLATION_METHODS = ["ppo_multi", "sac_multi", "ppo_single", "sac_single", "ppo_noscale", "sac_noscale"]
@@ -95,6 +105,21 @@ def label(method: str) -> str:
 
 def color(method: str) -> str:
     return COLORS.get(base_method(method), NEUTRAL)
+
+
+def linestyle(method: str):
+    """Critic variant -> line style. Examples: 'ppo_multi' -> '-', 'sac_single' -> dashed,
+    'ppo_noscale' -> dotted, 'sac_multi_loss' -> dash-dot, 'rule' / 'dqn' -> '-'"""
+    if method.endswith("_loss"):
+        return (0, (5, 1.5, 1, 1.5))
+    b = base_method(method)
+    return {"single": (0, (4, 1.6)), "noscale": (0, (1, 1.3))}.get(b.split("_")[-1], "-")
+
+
+def marker(method: str) -> str:
+    """Algorithm -> marker. Examples: 'rule' -> 's', 'dqn' -> 'D', 'ppo_*' -> 'o', 'sac_*' -> '^'"""
+    b = base_method(method)
+    return {"rule": "s", "dqn": "D"}.get(b, "o" if b.startswith("ppo") else "^")
 
 
 # =============================================================================
@@ -289,23 +314,35 @@ def write_table(summary: pd.DataFrame, out_dir: Path, feeder="13", split="test")
 # 4. FIGURE STYLE
 # =============================================================================
 def style():
+    """Paper style, NO figure titles (Lu): Helvetica-like sans (Nimbus Sans), 11 pt, light grid, only the
+    left and bottom axes, thin outward ticks, 1.5 pt lines with round ends."""
     plt.rcParams.update({
-        "font.size": 9, "axes.titlesize": 9, "axes.labelsize": 9,
-        "xtick.labelsize": 8, "ytick.labelsize": 8, "legend.fontsize": 8,
-        "text.color": TEXT, "axes.labelcolor": TEXT2, "xtick.color": TEXT2, "ytick.color": TEXT2,
-        "axes.edgecolor": "#bdbdbd", "axes.linewidth": 0.6,
+        "font.family": "sans-serif", "font.sans-serif": FONT, "mathtext.fontset": "custom",
+        "mathtext.rm": FONT[0], "mathtext.it": f"{FONT[0]}:italic", "axes.unicode_minus": True,
+        "font.size": 11, "axes.titlesize": 11, "axes.titleweight": "bold", "axes.titlepad": 6,
+        "axes.titlelocation": "left", "axes.titlecolor": TEXT,
+        "axes.labelsize": 11.5, "axes.labelcolor": TEXT, "axes.labelpad": 4,
+        "xtick.labelsize": 10.5, "ytick.labelsize": 10.5, "legend.fontsize": 10.5,
+        "text.color": TEXT, "xtick.color": TEXT2, "ytick.color": TEXT2,
+        "xtick.direction": "out", "ytick.direction": "out",
+        "xtick.major.size": 3.5, "ytick.major.size": 3.5, "xtick.major.width": 0.8,
+        "ytick.major.width": 0.8, "xtick.major.pad": 3, "ytick.major.pad": 3,
+        "axes.edgecolor": AXIS, "axes.linewidth": 0.8,
         "axes.spines.top": False, "axes.spines.right": False,
-        "axes.grid": True, "axes.grid.axis": "y", "grid.color": GRID, "grid.linewidth": 0.6,
-        "axes.axisbelow": True, "lines.linewidth": 1.6, "savefig.bbox": "tight",
-        "legend.frameon": False,
+        "axes.grid": True, "axes.grid.axis": "y", "grid.color": GRID, "grid.linewidth": 0.8,
+        "axes.axisbelow": True, "lines.linewidth": 1.8, "lines.solid_capstyle": "round",
+        "lines.dash_capstyle": "round", "lines.solid_joinstyle": "round",
+        "patch.linewidth": 0.6, "legend.frameon": False, "legend.handlelength": 2.4,
+        "legend.columnspacing": 1.4, "legend.handletextpad": 0.5,
+        "figure.facecolor": "white", "savefig.facecolor": "white", "savefig.bbox": "tight",
+        "savefig.pad_inches": 0.18,      # white margin round every figure (Lu) "figure.dpi": 100,
     })
 
 
 def save(fig, out_dir: Path, name: str) -> None:
-    for ext in ("png", "pdf"):
-        fig.savefig(out_dir / f"{name}.{ext}", dpi=200)
+    fig.savefig(out_dir / f"{name}.png", dpi=300)               # PNG only (Lu, 2026-12-07)
     plt.close(fig)
-    print(f"  wrote {out_dir / name}.png/.pdf")
+    print(f"  wrote {out_dir / name}.png")
 
 
 # =============================================================================
@@ -371,10 +408,10 @@ def fig_tradeoff(summary, out_dir, feeder, base_w3: float = 1.0):
     Two panels sharing the x axis (voltage violation, pu/day):
         left : cost ($/day)          right: switching (ops/day)
     Points of one method: its base run (w3 = base_w3) and its '_w3-<v>' runs,
-    joined in order of w3 and labelled with the w3 value; multi-critic solid,
+    joined in order of w3, the w3 value written at both ends only; x axis log; multi-critic solid,
     single-critic dashed. Rule-based is one reference point. Lower-left is better."""
     s = summary.set_index("method")
-    fig, axes = plt.subplots(1, 2, figsize=(7.2, 2.8), sharex=True)
+    fig, axes = plt.subplots(1, 2, figsize=(10, 4), sharex=True)
     panels = [("cost_usd", "Cost ($/day)"), ("switch_ops", "Switching (ops/day)")]
     drawn = False
     for base in ("ppo_multi", "sac_multi", "ppo_single", "sac_single"):
@@ -390,68 +427,257 @@ def fig_tradeoff(summary, out_dir, feeder, base_w3: float = 1.0):
             ys = [s.loc[m, f"{col}_mean"] for _, m in pts]
             ax.errorbar(xs, ys, xerr=[s.loc[m, "viol_mag_std"] for _, m in pts],
                         yerr=[s.loc[m, f"{col}_std"] for _, m in pts],
-                        color=color(base), marker="o", markersize=6, capsize=2,
-                        linestyle="--" if base.endswith("_single") else "-",
-                        markeredgecolor="white", markeredgewidth=1.2, label=LABELS[base])
-            for (w3, _), xi, yi in zip(pts, xs, ys):
-                ax.annotate(f"w3={w3:g}", (xi, yi), xytext=(4, 4), textcoords="offset points",
-                            fontsize=7, color=TEXT2)
+                        color=color(base), marker=marker(base), markersize=6, capsize=0,
+                        elinewidth=0.8, linestyle=linestyle(base),
+                        markeredgecolor="white", markeredgewidth=1.0, label=LABELS[base])
+            for k in (0, -1):                       # w3 label only at the two ends (Lu, 2026-12-07)
+                ax.annotate(f"w3={pts[k][0]:g}", (xs[k], ys[k]), xytext=(4, 4),
+                            textcoords="offset points", fontsize=9.5, color=color(base))
         drawn = True
     if not drawn:
         plt.close(fig)
         return print("  fig_tradeoff: needs a base run and >= 1 '_w3-' run, skipped")
     for ax, (col, ylabel) in zip(axes, panels):
         if "rule" in s.index:
-            ax.plot(s.loc["rule", "viol_mag_mean"], s.loc["rule", f"{col}_mean"], marker="s",
+            ax.plot(s.loc["rule", "viol_mag_mean"], s.loc["rule", f"{col}_mean"], marker=marker("rule"),
                     markersize=7, color=color("rule"), linestyle="none", markeredgecolor="white",
                     label=LABELS["rule"])
-        ax.set_xlabel("Voltage violation (pu/day)")
+        ax.set_xscale("log")                        # violation spans 0.3 .. 13 pu/day (Lu, 2026-12-07)
+        ax.set_xlabel("Voltage violation (pu/day, log scale)")
         ax.set_ylabel(ylabel)
-        ax.grid(True, axis="both")
+        ax.grid(True, axis="both", which="major")
     axes[0].legend(loc="best")
-    axes[0].set_title(f"Voltage-weight trade-off, IEEE {feeder}-bus", loc="left", color=TEXT)
     fig.tight_layout()
     save(fig, out_dir, "fig_tradeoff")
 
 
+EXAMPLE_METHODS = ["rule", "ppo_multi", "sac_multi"]
+
+
+def median_day(steps, method, seed=0) -> int:
+    """The day whose Return gain of `method` over rule-based is closest to the median
+    gain over all days, i.e. a typical day, not the best or the worst one.
+    Example: ppo_multi, median gain +150 $/day -> day 471 (gain +152)"""
+    d = daily_metrics(steps[steps["method"].isin(["rule", method])])
+    r = d[d["method"] == "rule"].groupby("day")["return_usd"].mean()
+    m = d[(d["method"] == method) & (d["seed"] == seed)].set_index("day")["return_usd"]
+    gain = (m - r).dropna()
+    return int((gain - gain.median()).abs().idxmin())
+
+
 def fig_example_day(steps, summary, out_dir, feeder, day=None, seed=0, methods=None, split="test"):
-    """One test day, every half-hour: price, tap of the first regulator, SOC and
-    power of the first battery, diesel power. Rule-based vs the learned method
-    with the lowest mean cost (or the methods given).
-    Example: day 403, methods [rule, sac_multi] -> 5 stacked panels, 2 lines each."""
+    """One day, every half-hour, rule-based vs the multi-critic agents (EXAMPLE_METHODS), in two
+    columns (left: price, voltage, tap, capacitors; right: SOC, battery, diesel, legend):
+    price, node voltage range (v_min / v_max with the 0.95-1.05 band), tap of the first
+    regulator, capacitor steps in service, SOC and power of the first battery, diesel power.
+    The day is the median-gain day of the first learned method (median_day), unless given.
+    Example: day None, methods [rule, ppo_multi, sac_multi] -> 7 stacked panels"""
     have = set(steps["method"])
-    if methods is None:
-        learned = [m for m in MAIN_METHODS if m in have and m != "rule"]
-        if not learned:
-            return print("  fig_example_day: no learned method yet, skipped")
-        best = min(learned, key=lambda m: summary.set_index("method").loc[m, "cost_usd_mean"])
-        methods = [m for m in ("rule", best) if m in have]
-    day = int(steps["day"].min()) if day is None else int(day)
+    methods = [m for m in (methods or EXAMPLE_METHODS) if m in have]
+    learned = [m for m in methods if m != "rule"]
+    if not learned:
+        return print("  fig_example_day: no learned method yet, skipped")
+    if day is None:
+        day = median_day(steps, learned[0], seed) if "rule" in have else int(steps["day"].min())
+    day = int(day)
     hours = np.arange(EPISODE_LEN) * DT_H
-    panels = [("price", "Price ($/kWh)"), ("taps_0", "Tap, regulator 1"), ("soc_0", "SOC, battery 1"),
-              ("p_ess_kw_0", "Battery (kW, + discharge)"), ("p_dg_kw_0", "Diesel (kW)")]
-    fig, axes = plt.subplots(len(panels), 1, figsize=(4.2, 6.2), sharex=True)
+    cap_cols = [c for c in steps.columns if c.startswith("caps_")]
+    panels = [("price", "Price\n($/kWh)"), ("volt", "Voltage\nrange (pu)"),
+              ("taps_0", "Tap,\nregulator 1"), ("caps", "Capacitor\nsteps on"),
+              ("soc_0", "SOC,\nbattery 1"), ("p_ess_kw_0", "Battery (kW,\n+ discharge)"),
+              ("p_dg_kw_0", "Diesel\n(kW)")]
+    fig, grid = plt.subplots(4, 2, figsize=(12, 7.6), sharex=True)   # two columns (Lu)
+    axes = list(grid[:, 0]) + list(grid[:3, 1])                  # left: grid side, right: storage/diesel
     for ax, (col, ttl) in zip(axes, panels):
+        if col == "volt":
+            ax.axhspan(0.95, 1.05, color="#e8f1f8", linewidth=0)       # allowed band
+            for v in (0.95, 1.05):
+                ax.axhline(v, color=AXIS, linewidth=0.8)
         for m in methods:
             d = steps[(steps["method"] == m) & (steps["seed"] == (0 if m == "rule" else seed))
                       & (steps["day"] == day)].sort_values("t")
-            if d.empty or col not in d:
+            if d.empty:
                 continue
             c = NEUTRAL if col == "price" else color(m)
-            lw = 2.6 if (m == "rule" and col != "price") else 1.4   # rule wider underneath: overlaps stay visible
-            ax.step(hours[:len(d)], d[col].values, where="post", color=c, linewidth=lw,
-                    label=label(m))
+            lw = 3.2 if (m == "rule" and col != "price") else 1.7   # rule wider underneath: overlaps stay visible
+            if m == "rule" and col != "price":
+                c = "#bdbdbd"                                    # light grey underlay, agents on top
+            x = hours[:len(d)]
+            if col == "volt":
+                ax.step(x, d["v_max"].values, where="post", color=c, linewidth=lw, label=label(m))
+                ax.step(x, d["v_min"].values, where="post", color=c, linewidth=lw)
+            elif col == "caps":
+                if cap_cols:
+                    ax.step(x, d[cap_cols].sum(axis=1).values, where="post", color=c, linewidth=lw, label=label(m))
+            elif col in d:
+                ax.step(x, d[col].values, where="post", color=c, linewidth=lw, label=label(m))
             if col == "price":
                 break                                            # same price for every method
-        ax.set_title(ttl, loc="left", color=TEXT, fontsize=8)
-        ax.grid(True, axis="both")
-    handles, names = axes[1].get_legend_handles_labels()
-    fig.legend(handles, names, loc="upper right", ncol=len(names), bbox_to_anchor=(1.0, 0.985))
-    axes[-1].set_xlabel("Hour of day")
-    axes[-1].set_xticks(range(0, 25, 4))
-    fig.suptitle(f"{split.capitalize()} day {day}, IEEE {feeder}-bus", x=0.01, ha="left", fontsize=10)
-    fig.tight_layout(rect=(0, 0, 1, 0.97))
+        ax.set_ylabel(ttl)
+        if col == "volt":
+            ax.yaxis.set_major_locator(matplotlib.ticker.FixedLocator([0.95, 1.0, 1.05]))
+        else:
+            ax.yaxis.set_major_locator(matplotlib.ticker.MaxNLocator(3, integer=col in ("taps_0", "caps")))
+        ax.grid(True, axis="y")
+    handles, names = axes[2].get_legend_handles_labels()
+    key = grid[3, 1]                                             # free slot -> legend
+    key.axis("off")
+    key.legend(handles, names, loc="center", frameon=False, fontsize=11.5, handlelength=3)
+    for ax in (grid[3, 0], grid[2, 1]):
+        ax.set_xlabel("Hour of day")
+        ax.tick_params(labelbottom=True)
+    grid[3, 0].set_xticks(range(0, 25, 4))
+    fig.align_ylabels(grid[:, 0])
+    fig.align_ylabels(grid[:3, 1])
+    fig.tight_layout(h_pad=0.9, w_pad=2.5)
+    print(f"  fig_example_day: {split} day {day}")
     save(fig, out_dir, "fig_example_day")
+
+
+# Methods of the comparison figures: everything trained on the base setting, i.e. no
+# '_w3-' / '_tsv-' variants (those have fig_tradeoff and the term-scale figure).
+COMPARE_METHODS = ["dqn", "ppo_multi", "ppo_single", "ppo_noscale", "ppo_multi_loss",
+                   "sac_multi", "sac_single", "sac_noscale", "sac_multi_loss"]
+PART_COLORS = {"cost": "#4c6a92", "switch": "#c98a3c", "volt": "#8e6bb0"}   # muted, distinct from method hues
+
+
+def fig_return_breakdown(summary, out_dir, feeder):
+    """What each method's own Return is made of (Lu, 2026-12-07: no differences to rule-based).
+    Return = -(cost + C_SW * switches + C_V * viol_mag) has only negative terms, so the bars show
+    -Return = cost + switching penalty + voltage penalty, all positive, stacked from 0
+    ($/day, shorter = better); the total is written at the bar end, the error bar is the std
+    of the Return over seeds.
+    Example: rule-based 7875 + 845 + 211 = 8931 (Return -8931)"""
+    s = summary.set_index("method")
+    methods = [m for m in ["rule"] + COMPARE_METHODS if m in s.index]
+    if not methods:
+        return print("  fig_return_breakdown: no runs yet, skipped")
+    parts = [("cost", "Cost", lambda x: x["cost_usd_mean"]),
+             ("switch", "Switching penalty", lambda x: C_SW * x["switch_ops_mean"]),
+             ("volt", "Voltage penalty", lambda x: C_V * x["viol_mag_mean"])]
+    fig, ax = plt.subplots(figsize=(9, 0.55 * len(methods) + 1.6))
+    y = np.arange(len(methods))[::-1]
+    for yi, m in zip(y, methods):
+        x = s.loc[m]
+        left = 0.0
+        for key, name, f in parts:
+            v = float(f(x))
+            ax.barh(yi, v, left=left, height=0.56, color=PART_COLORS[key],
+                    edgecolor="white", linewidth=1.2, label=name if yi == y[0] else None)
+            left += v
+        if x["return_usd_std"] > 0:
+            ax.errorbar(left, yi, xerr=x["return_usd_std"], fmt="none", ecolor=TEXT, elinewidth=1.0, zorder=5)
+        ax.annotate(f"{left:,.0f}", (left, yi), xytext=(6, 0), textcoords="offset points",
+                    va="center", fontsize=10.5, color=TEXT, fontweight="bold")
+    ax.set_xlim(0, max(float(-s.loc[m, "return_usd_mean"]) for m in methods) * 1.1)
+    ax.xaxis.set_major_formatter(matplotlib.ticker.FuncFormatter(lambda v, _: f"{v:,.0f}"))
+    ax.tick_params(axis="y", length=0)
+    ax.spines["left"].set_visible(False)
+    ax.set_yticks(y)
+    ax.set_yticklabels([label(m) for m in methods])
+    ax.set_xlabel("\u2212Return = cost + penalties ($/day, lower = better)")
+    ax.grid(True, axis="x")
+    ax.grid(False, axis="y")
+    ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.08 - 0.5 / len(methods)), ncol=3)
+    fig.tight_layout()
+    save(fig, out_dir, "fig_return_breakdown")
+
+
+def fig_cost_violation(summary, out_dir, feeder):
+    """Trade-off plane of all base-setting methods:
+        x = voltage violation (pu/day), y = cost + switching penalty ($/day),
+        marker area ~ switching (ops/day).
+    With switching folded into y, every point on a dashed line has the SAME Return
+    (y + C_V * x = -Return), so the lines are exact iso-Return lines, labelled with the
+    Return; down-left is better. Loss-only runs are hollow markers, rule-based a square.
+    Example: rule (1.12 pu, 7875 + 844) on the -8931 line; ppo_multi (0.41, 8545 + 146)."""
+    s = summary.set_index("method")
+    methods = [m for m in ["rule"] + COMPARE_METHODS if m in s.index]
+    if len(methods) < 2:
+        return print("  fig_cost_violation: needs >= 2 methods, skipped")
+    fig, ax = plt.subplots(figsize=(9, 5.6))
+    xs, ys = [], []
+    for m in methods:
+        x = s.loc[m]
+        xv, yv = x["viol_mag_mean"], x["cost_usd_mean"] + C_SW * x["switch_ops_mean"]
+        xs.append(xv)
+        ys.append(yv)
+        size = 40 + 9 * x["switch_ops_mean"]
+        hollow = m.endswith("_loss")
+        ax.errorbar(xv, yv, xerr=x["viol_mag_std"], yerr=x["cost_usd_std"], fmt="none",
+                    ecolor=color(m), elinewidth=0.8, capsize=0, zorder=2)
+        ax.scatter(xv, yv, s=size, marker=marker(m),
+                   facecolor="white" if hollow else color(m), edgecolor=color(m) if hollow else "white",
+                   linewidth=1.4 if hollow else 1.0, zorder=3, label=label(m))
+    xlo, xhi = 0, max(xs) * 1.12
+    ylo, yhi = min(ys) - 150, max(ys) + 150
+    rets = np.arange(np.floor(-(max(ys) + C_V * max(xs)) / 250) * 250, -(min(ys)) + 1, 250)
+    gx = np.array([xlo, xhi])
+    for R in rets:
+        gy = -R - C_V * gx
+        ax.plot(gx, gy, color="#c8c8c8", linestyle=(0, (3, 2)), linewidth=0.6, zorder=1)
+        xl = xhi * 0.01                                          # left edge: the points sit further right
+        yl = -R - C_V * xl
+        if ylo < yl < yhi - 40:
+            ax.annotate(f"R = {R:,.0f}".replace("-", "\u2212"), (xl, yl), fontsize=9.5, color=TEXT2, ha="left", va="bottom")
+    ax.set_xlim(xlo, xhi)
+    ax.set_ylim(ylo, yhi)
+    ax.set_xlabel("Voltage violation (pu/day)")
+    ax.set_ylabel("Cost + switching penalty ($/day)")
+    ax.grid(False)
+    keys = [matplotlib.lines.Line2D([], [], linestyle="none", marker=marker(m), markersize=8,
+                                    markerfacecolor="white" if m.endswith("_loss") else color(m),
+                                    markeredgecolor=color(m) if m.endswith("_loss") else "white",
+                                    markeredgewidth=1.3 if m.endswith("_loss") else 0.8)
+            for m in methods]                                    # equal-size keys (the plot's size = switching)
+    ax.legend(keys, [label(m) for m in methods], loc="upper left", bbox_to_anchor=(1.01, 1.0),
+              labelspacing=0.7)
+    fig.tight_layout()
+    save(fig, out_dir, "fig_cost_violation")
+
+
+def fig_daily_diff(daily, out_dir, feeder):
+    """Paired per-day comparison with rule-based on the SAME days: for each method, the
+    distribution over days of (method Return - rule Return) in $/day (seeds averaged per
+    day first), as a box plot; the share of days on which the method is better is written
+    at the right. Gives an uncertainty even with one seed.
+    Example: ppo_single median +450 $/day, better on 94 % of the 173 test days"""
+    rule = daily[daily["method"] == "rule"].groupby("day")["return_usd"].mean()
+    if rule.empty:
+        return print("  fig_daily_diff: no rule-based run, skipped")
+    methods = [m for m in COMPARE_METHODS if m in set(daily["method"])]
+    if not methods:
+        return print("  fig_daily_diff: no learned run yet, skipped")
+    diffs = [(daily[daily["method"] == m].groupby("day")["return_usd"].mean() - rule).dropna().values
+             for m in methods]
+    fig, ax = plt.subplots(figsize=(8.4, 0.55 * len(methods) + 1.4))
+    y = np.arange(len(methods))[::-1]
+    bp = ax.boxplot(diffs, positions=y, orientation="horizontal", widths=0.55, patch_artist=True,
+                    showfliers=True,
+                    flierprops=dict(marker="o", markersize=5.5, markerfacecolor=TEXT2,
+                                    markeredgecolor="white", markeredgewidth=0.6, alpha=0.75),
+                    whiskerprops=dict(color=TEXT2, linewidth=1.6),
+                    capprops=dict(color=TEXT2, linewidth=1.6),
+                    medianprops=dict(color=TEXT, linewidth=2.6, solid_capstyle="butt"))
+    for patch, m in zip(bp["boxes"], methods):
+        rgb = matplotlib.colors.to_rgb(color(m))
+        patch.set_facecolor((*rgb, 0.0 if m.endswith("_loss") else 0.35))
+        patch.set_edgecolor(color(m))
+        patch.set_linewidth(2.0)
+    ax.axvline(0, color=TEXT2, linewidth=0.7)
+    ax.tick_params(axis="y", length=0)
+    ax.spines["left"].set_visible(False)
+    for yi, d in zip(y, diffs):
+        ax.annotate(f"{100 * np.mean(d > 0):.0f}%", (1.01, yi), xycoords=("axes fraction", "data"),
+                    va="center", fontsize=10.5, color=TEXT, fontweight="bold")
+    ax.annotate("days\nbetter", (1.01, 1.0), xycoords="axes fraction", va="bottom", fontsize=9.5, color=TEXT2)
+    ax.set_yticks(y)
+    ax.set_yticklabels([label(m) for m in methods])
+    ax.set_xlabel(f"Daily Return minus rule-based ($/day, positive = better), {len(rule)} days")
+    ax.grid(True, axis="x")
+    ax.grid(False, axis="y")
+    fig.tight_layout()
+    save(fig, out_dir, "fig_daily_diff")
 
 
 # =============================================================================
@@ -476,6 +702,9 @@ def make_all(results_root: Path, feeder: str, out_dir: Path = None, day=None, sp
     table_critic_ablation(summary, out_dir, feeder, split)
     table_loss_ablation(summary, out_dir, feeder, split)
     fig_tradeoff(summary, out_dir, feeder)
+    fig_return_breakdown(summary, out_dir, feeder)
+    fig_cost_violation(summary, out_dir, feeder)
+    fig_daily_diff(daily, out_dir, feeder)
     fig_example_day(steps, summary, out_dir, feeder, day=day, split=split)
 
 

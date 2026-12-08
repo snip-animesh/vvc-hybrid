@@ -349,7 +349,43 @@ RULES
                                   - fig_tradeoff: second panel switching (ops/day) vs voltage violation next to the
                                     cost panel (shared x axis), since w3 also moves switching (old sac_multi_w3-4:
                                     23.5 switches/day). Only this function changed; tables unchanged.
+                                    Later the same day (Lu): x axis log scale (SAC single w3=0.25 at 13 pu/day),
+                                    w3 label only at the two ends of each line, in the line's colour.
                                   - Group 3 (voltage-weight sensitivity) queued, seed 0 only (Lu):
                                     {ppo,sac}_{multi,single}_w3-{0.25,0.5,2,4}, 16 runs, tag b2, GPUs 0/1/3, PPO 600k,
                                     SAC 300k; log logs/b2/13/queue_w3_s0.out, test + val eval and figures/b2/13 at the end.
                                     w3 = 1 is the b2 group-1/2 run. Groups 4 and 5 and extra seeds not queued.
+
+2026-12-07 | Lu | plots/train_curves.py, plots/test_figures.py (Animesh's file, edited directly with Lu's OK) |
+                                  Result figures reworked (Lu: "all as proposed"); tables and daily_metrics.csv unchanged.
+                                  - fig_learning_curves / fig_ablation_curves: 2 x 3 panels. The eval panels were
+                                    labelled "Test" but show the VAL days (train.py EVAL_SPLIT) -> "Val". New panels:
+                                    val score ($/day, the model_best.pt criterion; rule-based reference with base w)
+                                    and val switching. A dot marks each seed's model_best.pt step. Step-0 evaluation
+                                    (untrained, score ~30000) left out of the val panels.
+                                  - fig_example_day: rule vs ppo_multi vs sac_multi (was rule vs the cheapest learned
+                                    method, which picked DQN); new panels node voltage range (v_min/v_max, 0.95-1.05
+                                    band) and capacitor steps; default day = median Return gain of ppo_multi over rule.
+                                  - New fig_return_breakdown: Return vs rule split into cost / switching / voltage.
+                                  - New fig_cost_violation: x violation, y cost + switching penalty, marker area =
+                                    switching, exact iso-Return lines.
+                                  - New fig_daily_diff: per-day Return minus rule (paired, same days), box plots,
+                                    % of days better.
+                                  - Figures are saved as PNG only (Lu): plots.test_figures.save() no longer writes a
+                                    .pdf copy; the .pdf files in figures/b2/13 removed.
+                                  - Restyle (Lu: "fonts, colours, lines"): Nimbus Sans (Helvetica metrics), bold
+                                    left-aligned titles, hairline grid, thin outward ticks, true minus signs, 300 dpi.
+                                    Method colours now Okabe-Ito based (rule dark grey; validated for colour-blind
+                                    separation); line style = critic variant (multi solid / single dashed / no-scale
+                                    dotted / loss-only dash-dot), marker = algorithm (rule square, DQN diamond, PPO
+                                    circle, SAC triangle). Example day: rule as a light-grey underlay, 0.95-1.05 band.
+                                  - Lu's review of the restyle: no figure titles (panel names moved to y labels),
+                                    fonts 10.5-11.5 pt, thicker box plots and larger outlier dots, training curves
+                                    all solid lines (rule-based = solid light grey), training return on a log (symlog)
+                                    axis, critic ablation split into fig_ablation_curves_ppo.png / _sac.png (the old
+                                    fig_ablation_curves.png removed).
+                                  - Lu's second review: white margin round every figure (savefig pad 0.18 in);
+                                    ablation curves red / yellow / blue = multi / single / no-scale; example day in two
+                                    columns (legend in the free slot); fig_return_breakdown now shows each method's own
+                                    -Return = cost + switching penalty + voltage penalty (all terms of the Return are
+                                    negative, so the sign is flipped instead of adding a constant), rule-based included.
