@@ -11,7 +11,9 @@ The benchmark's DQN (repo algos/dqn.py), adapted to our contract:
   * Target (same as the repo):  y = r + gamma * mask * sum_k max_a Q_target_k(s', a)
     with mask = 0 only when the power flow failed (see common/agent_api.bootstrap_mask).
   * Epsilon-greedy exploration on the whole action, epsilon falling linearly.
-  * Trained on the SCALAR reward r (DQN has a single critic).
+  * Trained on the WEIGHTED scalar reward  w . r_vec  (DQN has a single critic), with the
+    same w as PPO / SAC (agents.networks.method_options; base [1, 0.5, 1]). Before 2026-12-09
+    it used the env's unweighted r = sum(r_vec), i.e. w = [1, 1, 1] (Lu: fixed, DQN retrained).
 
 Example on the 13-bus feeder (spec.disc_dims = (33, 2, 2), 4 continuous set-points):
     head sizes      = [33, 2, 2, 7, 7, 7, 7]        -> 7 heads, 59 Q-values in total
@@ -32,6 +34,7 @@ import torch.nn as nn
 
 from common.spec import VVCSpec, make_action
 from common.agent_api import BaseAgent, bootstrap_mask
+from agents.networks import method_options
 
 
 # =============================================================================
@@ -74,6 +77,8 @@ class MultiHeadDQN(BaseAgent):
     def __init__(self, spec: VVCSpec, cfg: dict, seed: int = 0):
         super().__init__(spec, cfg, seed)                     # sets seed, device, gamma, rng
         d = cfg["dqn"]
+        w = method_options(cfg)["w"] if "methods" in cfg else cfg.get("train", {}).get("w", [1.0, 1.0, 1.0])
+        self.w = np.asarray(w, dtype=np.float32)                 # (3,), same w as PPO / SAC
         self.levels = int(d.get("levels", 7))
         self.batch_size = int(d.get("batch_size", 64))
         self.copy_steps = int(d.get("target_copy_steps", 500))
@@ -150,13 +155,13 @@ class MultiHeadDQN(BaseAgent):
     # ------------------------------------------------------------------ observe
     def observe(self, obs, action, r, r_vec, next_obs, terminated, truncated, info) -> None:
         """Stores one transition in the replay buffer. Example of one stored row:
-            obs (20,), idx [20, 1, 0, 6, 3, 1, 0], r = -1.42, next_obs (20,),
+            obs (20,), idx [20, 1, 0, 6, 3, 1, 0], r = w . r_vec = -1.42, next_obs (20,),
             mask = 1.0 (normal step or end of day) or 0.0 (power flow failed)"""
         idx = self._last_idx if self._last_idx is not None else self.action_to_idx(action)
         i = self.ptr
         self.buf_obs[i], self.buf_next[i] = obs, next_obs
         self.buf_idx[i] = idx
-        self.buf_r[i] = r
+        self.buf_r[i] = float(np.dot(self.w, r_vec))             # weighted, NOT the env's sum(r_vec)
         self.buf_mask[i] = bootstrap_mask(terminated, truncated)
         self.ptr = (self.ptr + 1) % self.capacity
         self.size = min(self.size + 1, self.capacity)
