@@ -1,6 +1,6 @@
 # Experiment plan (13-bus)
 
-*Lu, last updated 2026-12-07. Replaces `next_experiments.md` (renamed). Everything here runs on one code
+*Lu, last updated 2026-12-08 (results of groups 1–4, 3 seeds, added under each group). Replaces `next_experiments.md` (renamed). Everything here runs on one code
 version (commit 3ab2637 on npg0) and one config, so all groups can be compared with each other.
 The 123-bus feeder is left out until its over-voltage issue (91 % violations under the rule policy) is fixed.*
 
@@ -62,8 +62,14 @@ Reported: `figures/<tag>/13/summary_table.txt`:
 - switches/day
 - R_w
 
-**Seeds:** seed 0 first for groups 1–2 (running since 2026-12-07 15:00, tag `b2`). The number of seeds for the
-final tables is still to be decided. The earlier plan was 5 for main methods and 3 for the rest.
+**Seeds:** 3 seeds (0, 1, 2) for every trained configuration of groups 1–4, tag `b2`. Seed 0 ran on 2026-12-07
+(`scripts/run_b2_s0_13.sh`, `run_b2_w3_s0_13.sh`, `run_b2_tsv_s0_13.sh`), seeds 1–2 on 2026-12-07/08
+(`scripts/run_b2_s12_13.sh`, 74 runs, all exit 0, done 2026-12-08 10:21). `rule` has no seed.
+
+**Results files** (all tables: mean ± std over seeds, test split unless stated):
+- test: `figures/b2/13/summary_table.txt` (all methods), `table_main.txt`, `table_critic_ablation.txt`,
+  `table_loss_ablation.txt`, `daily_metrics.csv` (per method, seed and day)
+- val: the same files in `figures/b2/13_val/`
 
 **Saved per run:** `results/<tag>/13/<method>/seed<k>/` holds:
 - `config.json`
@@ -101,8 +107,35 @@ PV reactive power continuous) give a better trade-off than the standard rule con
 - `ppo_multi` is expected to be at least as good as `rule` on R_w.
 - `sac_multi` may switch almost never late in training. This is the σ feedback, see group 5.
 
-**Status.** Seed 0 running (`scripts/run_b2_s0_13.sh`, tag `b2`, GPUs 0/1/3). Test and val evaluation and the
-tables run automatically at the end.
+**Status.** Done, 3 seeds (2026-12-08).
+
+**Results** (test, 173 days; `figures/b2/13/table_main.txt`):
+
+| Method | Return ($/day) | Cost ($/day) | Switching (ops/day) | Violation steps (%) | Violation (pu/day) | Seeds |
+|---|---|---|---|---|---|---|
+| `rule` | −8931 | 7875 | 22.5 | 30.2 | 1.123 | – |
+| `dqn` | −8948 ± 77 | 8164 ± 67 | 14.1 ± 3.2 | 41.4 ± 2.6 | 1.364 ± 0.191 | 3 |
+| `ppo_multi` | **−8750 ± 18** | 8457 ± 62 | 5.7 ± 1.3 | 21.3 ± 2.5 | 0.422 ± 0.036 | 3 |
+| `sac_multi` | −8903 ± 84 | 8640 ± 143 | 4.9 ± 1.8 | 20.0 ± 2.0 | 0.422 ± 0.052 | 3 |
+
+Val (68 days): Return `rule` −7727, `dqn` −7830 ± 86, `ppo_multi` −7705 ± 55, `sac_multi` −7828 ± 76.
+
+Against the expected result:
+- Violations: both multi agents ~20–21 % of steps vs 30 % for `rule`, magnitude about ⅓ of `rule`'s.
+  Switching 5–6 ops/day vs 22.5.
+- Return: `ppo_multi` above `rule` by ~$180/day on test (about equal on val); `sac_multi` about equal to `rule`.
+- Cost is still the weak point: +$580/day (`ppo_multi`) and +$765/day (`sac_multi`) vs `rule`.
+- `dqn` is worse than `rule` on Return and violations.
+- `sac_multi` does not stop switching late in training (val switching ~3/day at 300k, not 0).
+
+Figures:
+- Cost + switching vs violation, iso-Return lines (all base methods, also group 2):
+  ![](figures/b2/13/fig_cost_violation.png)
+- Parts of each method's Return: ![](figures/b2/13/fig_return_breakdown.png)
+- Training and val curves (3 seeds, band = ±1 std, dot = `model_best.pt` step):
+  ![](figures/b2/13/fig_learning_curves.png)
+- Per-day difference to `rule`: ![](figures/b2/13/fig_daily_diff.png)
+- One test day, seed 0: ![](figures/b2/13/fig_example_day.png)
 
 ---
 
@@ -130,7 +163,36 @@ Same steps, parameters and evaluation as group 1.
   holds in batch 2, the argument for multi rests on groups 3 and 4 (controllability and unit invariance),
   not on group 1.
 
-**Status.** Seed 0 running together with group 1.
+**Status.** Done, 3 seeds (2026-12-08).
+
+**Results** (test; `figures/b2/13/table_critic_ablation.txt`, `table_loss_ablation.txt`):
+
+| Method | Return ($/day) | Cost ($/day) | Loss (kWh/day) | Switching (ops/day) | Violation steps (%) | Violation (pu/day) |
+|---|---|---|---|---|---|---|
+| `ppo_multi` | −8750 ± 18 | 8457 ± 62 | 950 ± 190 | 5.7 ± 1.3 | 21.3 ± 2.5 | 0.422 ± 0.036 |
+| `ppo_single` | **−8512 ± 65** | 8266 ± 48 | 850 ± 59 | 3.4 ± 0.6 | 26.0 ± 5.3 | 0.630 ± 0.129 |
+| `ppo_noscale` | −8727 ± 91 | 8323 ± 63 | 810 ± 12 | 7.4 ± 2.2 | 30.9 ± 4.9 | 0.665 ± 0.098 |
+| `ppo_multi_loss` | −9131 ± 74 | 8929 ± 37 | 709 ± 21 | 2.7 ± 0.7 | 27.3 ± 5.8 | 0.536 ± 0.154 |
+| `sac_multi` | **−8903 ± 84** | 8640 ± 143 | 755 ± 20 | 4.9 ± 1.8 | 20.0 ± 2.0 | 0.422 ± 0.052 |
+| `sac_single` | −9766 ± 280 | 8386 ± 111 | 849 ± 13 | 28.7 ± 3.3 | 37.9 ± 1.7 | 1.626 ± 0.257 |
+| `sac_noscale` | −9578 ± 82 | 8447 ± 21 | 779 ± 19 | 24.8 ± 3.3 | 35.3 ± 3.9 | 1.071 ± 0.161 |
+| `sac_multi_loss` | −9040 ± 15 | 8932 ± 7 | 721 ± 17 | 0.3 ± 0.2 | 28.7 ± 1.7 | 0.513 ± 0.049 |
+
+Against the expected result:
+- `_multi_loss`: as expected, cost ~$290–470/day higher and the lowest network loss. Unlike the
+  expectation, violations are also higher (27–29 % vs 20–21 %).
+- `_noscale` vs `_multi`: as expected, more violations for both (PPO +9.6 points, SAC +15.3) and more
+  switching (PPO 7.4 vs 5.7, SAC 24.8 vs 4.9).
+- `_single` vs `_multi`:
+  - SAC: multi is clearly better on every metric except cost.
+  - PPO: the γ = 0.95 pattern holds, `ppo_single` has the best Return (−8512 vs −8750, lower cost) but more
+    violations (26.0 vs 21.3 %). So for PPO the argument for multi rests on groups 3 and 4.
+
+Figures:
+- Cost + switching vs violation: ![](figures/b2/13/fig_cost_violation.png) (same figure as group 1)
+- Training and val curves of the ablation variants:
+  ![](figures/b2/13/fig_ablation_curves_ppo.png)
+  ![](figures/b2/13/fig_ablation_curves_sac.png)
 
 ---
 
@@ -144,7 +206,7 @@ smoothly and predictably, and does single do the same?
 
 **Methods.** `ppo_multi`, `ppo_single`, `sac_multi`, `sac_single`, each with `_w3-0.25`, `_w3-0.5`, `_w3-2`
 and `_w3-4` → 16 new configurations. Same steps and parameters as group 1.
-- Seeds: seed 0 first; the number of further seeds is to be decided. The earlier plan was 3.
+- Seeds: 3 (0, 1, 2).
 
 **Expected result.**
 - Higher w3 gives fewer violations and more cost and switching, for every method.
@@ -155,8 +217,43 @@ and `_w3-4` → 16 new configurations. Same steps and parameters as group 1.
 - Earlier observation (γ = 0.95): `sac_multi_w3-4` switched 23.5 times/day, more than `rule`. With w3 = 4 the
   switching σ grows and the effective switching weight falls to about 4×.
 
-**Status.** Seed 0 queued 2026-12-07 (`scripts/run_b2_w3_s0_13.sh`, tag `b2`, GPUs 0/1/3, log
-`logs/b2/13/queue_w3_s0.out`). Test and val evaluation and the figures (`fig_tradeoff`) run automatically at the end.
+**Status.** Done, 3 seeds (2026-12-08).
+
+**Results** (test; rows of `figures/b2/13/summary_table.txt`; w3 = 1 is the group-1/2 run):
+
+| Method | | w3 = 0.25 | 0.5 | 1 | 2 | 4 |
+|---|---|---|---|---|---|---|
+| `ppo_multi` | Violation steps (%) | 30.0 ± 1.7 | 23.5 ± 2.2 | 21.3 ± 2.5 | 21.2 ± 3.9 | 17.6 ± 2.0 |
+| | Violation (pu/day) | 0.742 | 0.510 | 0.422 | 0.469 | 0.356 |
+| | Cost ($/day) | 8305 | 8454 | 8457 | 8468 | 8623 |
+| | Switching (ops/day) | 3.4 | 4.3 | 5.7 | 8.3 | 7.5 |
+| `ppo_single` | Violation steps (%) | 47.0 ± 19.7 | 47.8 ± 16.5 | 26.0 ± 5.3 | 23.2 ± 5.0 | 23.4 ± 6.2 |
+| | Violation (pu/day) | 1.631 | 0.866 | 0.630 | 0.523 | 0.466 |
+| | Cost ($/day) | 8215 | 8359 | 8266 | 8439 | 8513 |
+| | Switching (ops/day) | 5.9 | 3.9 | 3.4 | 4.7 | 4.1 |
+| `sac_multi` | Violation steps (%) | 28.4 ± 2.7 | 21.8 ± 1.2 | 20.0 ± 2.0 | 25.2 ± 3.8 | 19.4 ± 0.8 |
+| | Violation (pu/day) | 0.623 | 0.475 | 0.422 | 0.468 | 0.383 |
+| | Cost ($/day) | 8481 | 8568 | 8640 | 8711 | 8697 |
+| | Switching (ops/day) | 1.4 | 6.1 | 4.9 | 10.7 ± 7.0 | 30.9 ± 3.2 |
+| `sac_single` | Violation steps (%) | 57.8 ± 1.9 | 46.7 ± 4.3 | 37.9 ± 1.7 | 31.3 ± 2.3 | 29.8 ± 6.6 |
+| | Violation (pu/day) | 7.050 | 2.524 | 1.626 | 0.967 | 0.744 |
+| | Cost ($/day) | 8273 | 8380 | 8386 | 8390 | 8428 |
+| | Switching (ops/day) | 31.7 | 27.0 | 28.7 | 26.0 | 26.8 |
+
+Against the expected result:
+- `ppo_multi`: as expected, violations fall almost monotonically with w3 (30.0 → 17.6 %) and cost rises
+  (8305 → 8623). Switching rises up to w3 = 2.
+- `ppo_single`: as expected for single, a jump between w3 = 0.5 and 1 (48 → 26 %), and below 1 the seeds
+  disagree (std ±17–20 points). Above w3 = 1 the curve saturates (~23 %).
+- `sac_multi`: not smooth. Violations are non-monotone (w3 = 2 worse than 1). At w3 ≥ 2 switching grows
+  strongly (10.7, then 30.9/day, above `rule`'s 22.5). This is the effect expected from the switching σ at
+  w3 = 4 (see the earlier observation above), now on 3 seeds.
+- `sac_single`: monotone in violations, but at a high level (30–58 %) and with ~27–32 switches/day at every w3.
+
+Figure (cost and switching vs violation magnitude, log x, w3 labels at the ends; mean ± seed std):
+![](figures/b2/13/fig_tradeoff.png)
+- Open: the figure is hard to read (labels overlap near x ≈ 0.4–0.5; `sac_single` w3 = 0.25 at x ≈ 7 stretches
+  the axis). Layout to be fixed.
 
 ---
 
@@ -176,7 +273,7 @@ voltage violation) should leave multi unchanged, but act like a weight change fo
 **Methods.** `ppo_multi`, `ppo_single`, `ppo_noscale`, `sac_multi`, `sac_single`, `sac_noscale`, each with
 `_tsv-0.25` and `_tsv-4` → 12 new configurations. Same steps and parameters as group 1.
 - Checkpoint selection in physical units with the base w, so it is not affected by f.
-- Seeds: to be decided. The earlier plan was 3 (36 runs).
+- Seeds: 3 (0, 1, 2), 36 runs.
 
 **Expected result.**
 
@@ -202,9 +299,75 @@ Measured as |Δ| / seed std per metric, in a cost-vs-violation plot with arrows 
   expected to be small compared with the seed std. In the report, state that `sac_multi_tsv-0.25` is
   invariant only up to this ≤ ~5 % effect late in training, and check the σ logs of the actual tsv runs.
 
-**Status.** Code ready and checked on the real 13-bus env (2026-12-07): with the same day and actions, obs and
-physical info are identical and only r_vec[2] is multiplied by f. Not queued. The old queue script
-`scripts/run_b2_tsv_13.sh` was written for npg3 and needs updating (seeds, GPUs 0/1/3).
+**Status.** Done, 3 seeds (2026-12-08). Code checked on the real 13-bus env (2026-12-07): with the same day and
+actions, obs and physical info are identical and only r_vec[2] is multiplied by f. Seed 0:
+`scripts/run_b2_tsv_s0_13.sh`; seeds 1–2: `scripts/run_b2_s12_13.sh`. (`scripts/run_b2_tsv_13.sh` is the old
+npg3 version, not used.)
+
+**σ floor in the actual runs** (seed 0, `update_log.csv`, last 30k steps): the floor never binds.
+`sac_multi_tsv-0.25` σ_volt 0.138 vs floor 0.111 (0 % of updates below it); `ppo_multi_tsv-0.25` 0.162 vs 0.067.
+The pre-run estimate (0.109 vs 0.111, from 0.25 × σ_volt of the f = 1 run) was pessimistic: σ_volt does not
+scale exactly with f. So the change of `sac_multi` at f = 0.25 below is not caused by the floor.
+
+**Results** (test; rows of `figures/b2/13/summary_table.txt`; f = 1 is the group-1/2 run):
+
+| Method | f | Return ($/day) | Cost ($/day) | Switching (ops/day) | Violation steps (%) | Violation (pu/day) |
+|---|---|---|---|---|---|---|
+| `ppo_multi` | 0.25 | −8719 ± 90 | 8427 ± 42 | 5.2 ± 1.8 | 24.0 ± 6.3 | 0.506 ± 0.108 |
+| | 1 | −8750 ± 18 | 8457 ± 62 | 5.7 ± 1.3 | 21.3 ± 2.5 | 0.422 ± 0.036 |
+| | 4 | −8793 ± 39 | 8454 ± 29 | 6.7 ± 0.6 | 22.2 ± 5.6 | 0.470 ± 0.119 |
+| `ppo_single` | 0.25 | −8668 ± 198 | 8266 ± 122 | 4.9 ± 1.5 | 46.7 ± 19.9 | 1.160 ± 0.335 |
+| | 1 | −8512 ± 65 | 8266 ± 48 | 3.4 ± 0.6 | 26.0 ± 5.3 | 0.630 ± 0.129 |
+| | 4 | −8723 ± 103 | 8503 ± 47 | 3.4 ± 1.7 | 24.4 ± 5.2 | 0.485 ± 0.128 |
+| `ppo_noscale` | 0.25 | −8827 ± 70 | 8381 ± 161 | 5.0 ± 0.9 | 49.9 ± 22.0 | 1.369 ± 0.424 |
+| | 1 | −8727 ± 91 | 8323 ± 63 | 7.4 ± 2.2 | 30.9 ± 4.9 | 0.665 ± 0.098 |
+| | 4 | −8764 ± 53 | 8409 ± 15 | 7.0 ± 1.7 | 25.4 ± 6.0 | 0.503 ± 0.127 |
+| `sac_multi` | 0.25 | −9007 ± 95 | 8615 ± 96 | 7.7 ± 2.8 | 27.5 ± 4.2 | 0.538 ± 0.050 |
+| | 1 | −8903 ± 84 | 8640 ± 143 | 4.9 ± 1.8 | 20.0 ± 2.0 | 0.422 ± 0.052 |
+| | 4 | −8762 ± 82 | 8530 ± 22 | 4.1 ± 2.1 | 20.1 ± 1.3 | 0.413 ± 0.023 |
+| `sac_single` | 0.25 | −10381 ± 94 | 8383 ± 54 | 33.4 ± 0.6 | 55.3 ± 3.1 | 3.980 ± 0.643 |
+| | 1 | −9766 ± 280 | 8386 ± 111 | 28.7 ± 3.3 | 37.9 ± 1.7 | 1.626 ± 0.257 |
+| | 4 | −9571 ± 132 | 8428 ± 132 | 26.8 ± 3.9 | 29.8 ± 6.6 | 0.744 ± 0.255 |
+| `sac_noscale` | 0.25 | −9816 ± 58 | 8319 ± 103 | 22.2 ± 1.2 | 49.6 ± 7.0 | 3.542 ± 0.782 |
+| | 1 | −9578 ± 82 | 8447 ± 21 | 24.8 ± 3.3 | 35.3 ± 3.9 | 1.071 ± 0.161 |
+| | 4 | −9336 ± 154 | 8399 ± 59 | 21.3 ± 2.0 | 27.9 ± 2.5 | 0.734 ± 0.128 |
+
+|Δ| / seed std against f = 1 (per-seed test means; std = √((s₁² + s_f²)/2); last column = violation steps
+of the matching `_w3-f` run of group 3):
+
+| Method | f | Return | Cost | Switching | Viol. steps | Viol. pu | `_tsv-f` viol. % | `_w3-f` viol. % |
+|---|---|---|---|---|---|---|---|---|
+| `ppo_multi` | 0.25 | 0.4 | 0.5 | 0.2 | 0.5 | 0.9 | 24.0 | 30.0 |
+| | 4 | 1.2 | 0.0 | 0.8 | 0.2 | 0.5 | 22.2 | 17.6 |
+| `ppo_single` | 0.25 | 0.9 | 0.0 | 1.1 | 1.2 | 1.7 | 46.7 | 47.0 |
+| | 4 | 2.0 | 4.1 | 0.0 | 0.3 | 0.9 | 24.4 | 23.4 |
+| `ppo_noscale` | 0.25 | 1.0 | 0.4 | 1.2 | 1.0 | 1.9 | 49.9 | – |
+| | 4 | 0.4 | 1.5 | 0.2 | 0.8 | 1.2 | 25.4 | – |
+| `sac_multi` | 0.25 | 0.9 | 0.2 | 1.0 | 1.9 | 1.8 | 27.5 | 28.4 |
+| | 4 | 1.4 | 0.9 | 0.3 | 0.1 | 0.2 | 20.1 | 19.4 |
+| `sac_single` | 0.25 | 2.4 | 0.0 | 1.6 | 5.6 | 3.9 | 55.3 | 57.8 |
+| | 4 | 0.7 | 0.3 | 0.4 | 1.4 | 2.8 | 29.8 | 29.8 |
+| `sac_noscale` | 0.25 | 2.7 | 1.4 | 0.8 | 2.1 | 3.6 | 49.6 | – |
+| | 4 | 1.6 | 0.9 | 1.0 | 1.9 | 1.9 | 27.9 | – |
+
+Against the expected result:
+- `ppo_multi`: invariant as expected. Every |Δ| ≤ 1.2 seed std. At f = 0.25 it does not follow `_w3-0.25`
+  (24.0 vs 30.0 % violations).
+- `ppo_single`, `ppo_noscale`: at f = 0.25 violations go up ~20 points (but with ±20 between seeds, so
+  |Δ|/std only 1.0–1.2). `ppo_single_tsv-f` ≈ `ppo_single_w3-f`, as expected (same training objective).
+- `sac_multi`: f = 4 invariant (all ≤ 1.4). **f = 0.25 not fully invariant**: violations +7.5 points
+  (1.9 std), switching 4.9 → 7.7. It lands close to `sac_multi_w3-0.25` (27.5 vs 28.4 %), i.e. it behaves partly
+  like a weight change. Not the σ floor (see above).
+- `sac_single`, `sac_noscale`: clearly not invariant at f = 0.25 (violations +14–17 points, 2.1–5.6 std),
+  and `sac_single_tsv-f` ≈ `sac_single_w3-f`.
+- f = 4 lowers violations for single and noscale (as expected, like w3 = 4) and leaves both multi methods
+  unchanged.
+
+Figure (2026-12-08; `figures/b2/13/tsv/fig_term_scale.py`, standalone so `plots/test_figures.py` is
+unchanged; val version `fig_term_scale_val.png`). Cost and switching vs violation magnitude (log x), rows
+PPO / SAC, arrows from f = 1 (large filled) to f = 0.25 (hollow) and f = 4 (small filled); mean over 3 seeds,
+thin bars = seed std; `rule` left out (it only stretches the cost axis). Short arrows = invariant.
+![](figures/b2/13/tsv/fig_term_scale.png)
 
 ---
 
@@ -256,10 +419,11 @@ The prerequisite, PPO σ logging (`adv_std_<i>`, before the floor), is done and 
 
 ## Order
 
-1. Groups 1–2, seed 0 (running).
-2. From the batch-2 σ logs: the σ-floor check for group 4.
-3. Decide the seed counts. Queue groups 3 and 4, plus the extra seeds of groups 1–2. GPUs 0/1/3 only.
-   SAC 300k is the slowest: ~2 h per run with 10 runs in parallel on npg0.
-4. Evaluate on val (diagnosis), then on test once, and write the tables into the report.
+1. ~~Groups 1–2, seed 0.~~ Done 2026-12-07.
+2. ~~From the batch-2 σ logs: the σ-floor check for group 4.~~ Done; floor kept at 0.01, does not bind in the runs.
+3. ~~Seed counts (3) and queue groups 3 and 4 plus the extra seeds of groups 1–2.~~ Done 2026-12-08 10:21.
+   SAC 300k took ~3 h per run with 16 runs in parallel on npg0 (GPUs 0/1/3).
+4. ~~Evaluate on val and test.~~ Done; tables above. Still to do: write them into the report, fix the
+   `fig_tradeoff` layout. (Group-4 figure done 2026-12-08.)
 5. Only if time allows: group 5 (σ freeze). Set the PPO warm-up and re-check the SAC one from the batch-2
    σ logs, implement `_fz`, then queue and evaluate as above.
