@@ -1,0 +1,926 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+% The preceding line is only needed to identify funding in the first footnote. If that is unneeded, please comment it out.
+%Template version as of 6/27/2024
+
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts,bm}
+\usepackage{graphicx}
+\usepackage{textcomp}
+\usepackage{xcolor}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage[caption=false,font=footnotesize]{subfig}
+\graphicspath{{figures/}}
+\def\BibTeX{{\rm B\kern-.05em{\sc i\kern-.025em b}\kern-.08em
+    T\kern-.1667em\lower.7ex\hbox{E}\kern-.125emX}}
+\begin{document}
+
+\title{Hybrid-Action RL for Volt-VAR Control and DER Dispatch on IEEE Test Feeders\\
+}
+
+\author{\IEEEauthorblockN{1\textsuperscript{st} Given Name Surname}
+\IEEEauthorblockA{\textit{dept. name of organization (of Aff.)} \\
+\textit{name of organization (of Aff.)}\\
+City, Country \\
+email address or ORCID}
+\and
+\IEEEauthorblockN{2\textsuperscript{nd} Given Name Surname}
+\IEEEauthorblockA{\textit{dept. name of organization (of Aff.)} \\
+\textit{name of organization (of Aff.)}\\
+City, Country \\
+email address or ORCID}
+}
+
+\maketitle
+
+\begin{abstract}
+This document is a model and instructions for \LaTeX.
+This and the IEEEtran.cls file define the components of your paper [title, text, heads, etc.]. *CRITICAL: Do Not Use Symbols, Special Characters, Footnotes, 
+or Math in Paper Title or Abstract.
+\end{abstract}
+
+\begin{IEEEkeywords}
+component, formatting, style, styling, insert.
+\end{IEEEkeywords}
+
+
+\section{Introduction and Problem Statement}
+\label{sec:problem}
+
+\subsection{Motivation}
+
+Volt-VAR control (VVC) keeps the voltages of a distribution feeder within limits and reduces losses by setting on-load regulator taps and switching capacitor banks. 
+Gao and Yu~\cite{gao2022rlvvc} released an OpenDSS-based, Gym-like VVC environment for the IEEE 13-, 123- and 8500-bus feeders together with DQN and SAC baselines. 
+That benchmark, however, controls only these \emph{discrete} legacy devices. Modern feeders also host photovoltaic (PV)
+inverters, battery energy storage and dispatchable diesel generators, whose \emph{continuous} set-points interact with taps and capacitors. 
+For example, PV reactive power can replace a tap move, and a battery can store solar energy that would otherwise be curtailed and release it at the price peak.
+Dispatching all devices jointly can therefore lower the operating cost, but it turns VVC into a sequential decision problem with a mixed discrete--continuous action.
+
+\subsection{Challenges}
+
+Joint VVC and DER dispatch is hard for reinforcement learning (RL) for four
+reasons:
+\begin{itemize}
+  \item \textbf{Hybrid action space.} Each step sets integer tap positions
+        (33 per regulator), binary capacitor states and real-valued DER
+        set-points. Discretizing the continuous part, as a DQN requires,
+        coarsens the control; enumerating the joint discrete options grows
+        exponentially with the number of devices.
+  \item \textbf{Temporal coupling and uncertainty.} The battery state of
+        charge (SOC) links decisions across the day, and load and solar
+        profiles are uncertain, so a myopic (single-step) optimizer is not
+        sufficient.
+  \item \textbf{Several objectives on different scales.} Operating cost is
+        incurred at every step, switching penalties occur at a few steps,
+        and voltage violations are rare but costly. A single scalar reward
+        mixes signals whose magnitudes and sparsity differ by orders of
+        magnitude.
+  \item \textbf{Operational safety.} Exploration on a real feeder would
+        cause voltage violations and excessive switching, so these must be
+        measured during training as well as at test time.
+\end{itemize}
+
+\subsection{Problem Formulation}
+\label{sec:problem-formulation}
+
+We consider a radial feeder controlled every $\Delta t = 0.5$\,h over a day
+of $T=48$ steps. The controller sets the regulator taps and capacitor states
+$\bm{d}_t$, and the PV curtailment and reactive power, the battery power
+$P^{\mathrm{ess}}_t$ and the diesel output $P^{\mathrm{dg}}_t$, collected in
+$\bm{c}_t$. The operating cost of one step is
+\begin{equation}
+\begin{split}
+  C_t = \big(\rho_t [P^{\mathrm{sub}}_t]^+ &+ c_{\mathrm{dg}}P^{\mathrm{dg}}_t
+        + c_{\mathrm{curt}}P^{\mathrm{curt}}_t
+        + c_{\mathrm{deg}}|P^{\mathrm{ess}}_t|\big)\Delta t,
+\end{split}
+\label{eq:op-cost}
+\end{equation}
+where $\rho_t$ is the time-of-use price, $P^{\mathrm{sub}}_t$ the power drawn
+from the substation (energy exported to the grid is not paid) and
+$P^{\mathrm{curt}}_t$ the curtailed solar power. Network losses are paid
+implicitly through $P^{\mathrm{sub}}_t$. Tap and capacitor operations wear
+the equipment and are charged $c_{\mathrm{sw}}$ per step change, and voltages
+outside the $\pm5\%$ band are charged $c_v$ per unit of deviation:
+\begin{align}
+  S_t &= c_{\mathrm{sw}}\textstyle\sum_k |d_{k,t} - d_{k,t-1}|,\\
+  U_t &= c_v\textstyle\sum_{j}\big[\,|V_{j,t}-1| - 0.05\,\big]^+ .
+\end{align}
+The goal is a feedback policy $\pi$ that, from measurements available at
+time $t$, minimizes the expected weighted daily cost
+\begin{equation}
+\begin{aligned}
+  \min_{\pi}\;\; & \mathbb{E}\Big[\textstyle\sum_{t=1}^{T}\gamma^{t-1}
+                   \big(w_1 C_t + w_2 S_t + w_3 U_t\big)\Big]\\
+  \text{s.t.}\;\; & \text{AC power flow of the feeder},\\
+  & \mathrm{SOC}_{t+1} = \mathrm{SOC}_t
+     + \big(\eta_c P^{\mathrm{ch}}_t - P^{\mathrm{dis}}_t/\eta_d\big)\Delta t/E,\\
+  & \mathrm{SOC}_{\min}\le\mathrm{SOC}_t\le\mathrm{SOC}_{\max},\;
+    \text{device limits on } \bm{d}_t,\bm{c}_t,
+\end{aligned}
+\label{eq:problem}
+\end{equation}
+where $\eta_c=\eta_d=0.95$, $E$ is the battery energy capacity and
+$[\mathrm{SOC}_{\min},\mathrm{SOC}_{\max}]=[0.1,0.9]$. The weights
+$\bm{w}=(w_1,w_2,w_3)$ set the priority of each objective, and the
+expectation is over the uncertain load and solar profiles. Because the
+power flow is non-convex, the action is mixed-integer and the future
+profiles are unknown, \eqref{eq:problem} is solved approximately by RL:
+Section~\ref{sec:rl} casts it as a Markov decision process whose reward is
+the vector $-(C_t, S_t, U_t)$ (Section~\ref{sec:rl-mdp}).
+
+\textit{Test systems.} We extend the benchmark of~\cite{gao2022rlvvc},
+ported to current Python, PyTorch, OpenDSSDirect.py and Gymnasium, with
+OpenDSS PVSystem, Storage and Generator elements (Table~\ref{tab:devices}).
+Loads are half-hourly profiles derived from London smart-meter data, and
+the days are split chronologically into training (70\%) and test (30\%)
+sets. % TODO: keep only the feeders that appear in the results
+\begin{table}[t]
+\centering
+\caption{Controllable devices}
+\label{tab:devices}
+\setlength{\tabcolsep}{4pt}
+\footnotesize
+\begin{tabular}{@{}llcc@{}}
+\toprule
+Device & Action & 13-bus & 123-bus \\
+\midrule
+Regulator & tap, 33 pos.        & 1 & 5 \\
+Capacitor & on/off              & 2 & 4 \\
+PV        & curtail., $Q$        & 1$\times$1\,MW & 3$\times$0.5\,MW \\
+Battery   & $P^{\mathrm{ess}}$   & 1$\times$0.3\,MW/1.2\,MWh & 2$\times$ same \\
+Diesel    & $P^{\mathrm{dg}}$    & 1$\times$0.4\,MW & 1$\times$0.5\,MW \\
+\midrule
+\multicolumn{4}{@{}l}{\emph{Discrete: tap, capacitor; continuous: PV, battery, diesel.}}\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Research Questions and Contributions}
+
+Holding the feeder, data and reward fixed, we ask:
+\begin{itemize}
+  \item[\textbf{RQ1}] Which treatment of the mixed discrete--continuous action
+        space---a discretized multi-head DQN, hybrid PPO or hybrid SAC---gives
+        the lowest operating cost with the fewest voltage violations and
+        switching operations?
+  \item[\textbf{RQ2}] Does learning one value function per objective
+        (multi-critic), with per-objective scaling, improve on a single critic
+        trained on the weighted scalar reward?
+  \item[\textbf{RQ3}] How smoothly does each method trade cost against voltage
+        violations when the voltage weight $w_3$ is varied?
+\end{itemize}
+Our contributions are:
+\begin{enumerate}
+  \item an extension of the RL-VVC benchmark~\cite{gao2022rlvvc} with PV,
+        battery and diesel units, a time-of-use price and a vector reward
+        $(C_t, S_t, U_t)$;
+  \item hybrid PPO and hybrid SAC agents with a factorized
+        categorical--Gaussian policy~\cite{delalleau2019hybrid,fan2019hybrid},
+        including an additive hybrid Q-critic that makes the expectation over
+        discrete actions exact;
+  \item a multi-critic training scheme, adapted from~\cite{xu2023composite},
+        for both on-policy (per-objective advantage normalization) and
+        off-policy (per-objective $Q$ scaling with a separate entropy head)
+        learning;
+  \item a comparison against a rule-based controller and the benchmark's
+        multi-head DQN over multiple seeds on unseen test days, with
+        single- versus multi-critic ablations and a voltage-weight sweep.
+\end{enumerate}
+
+\section{Simulation Environment and Test Systems}
+\label{sec:env}
+% ----------------------------------
+% This section is for Animesh.
+% ----------------------------------
+
+
+\section{Reinforcement Learning Formulation and Algorithms}
+\label{sec:rl}
+
+\subsection{MDP with Hybrid Actions and Vector Reward}
+\label{sec:rl-mdp}
+
+Volt-VAR control (VVC) with distributed energy resources is cast as a finite-horizon Markov decision process. One episode is one day of $T=48$ steps of $\Delta t = 0.5$\,h. At step $t$ the agent observes a state vector $s_t$ (15 features on the IEEE 13-bus feeder: loads, solar availability, time-of-use price, time-of-day features, battery state of charge and the current device positions) and takes a \emph{hybrid} action
+\begin{equation}
+  a_t = (\bm{d}_t, \bm{c}_t),\;
+  \bm{d}_t \in \textstyle\prod_{k=1}^{K} \{0,\dots,n_k{-}1\},\;
+  \bm{c}_t \in [-1,1]^{m}.
+\end{equation}
+The discrete part $\bm{d}_t$ sets the regulator taps ($n_k = 33$ positions) and the capacitor states ($n_k=2$); the continuous part $\bm{c}_t$ holds the normalized set-points of the PV inverter (active-power curtailment and reactive
+power), the battery (charge/discharge) and the diesel generator. On the 13-bus feeder $K=3$ with $(n_1,n_2,n_3)=(33,2,2)$ and $m=4$.
+
+Instead of a single scalar, the environment returns a reward vector
+$\bm{r}_t = (r^{(1)}_t, r^{(2)}_t, r^{(3)}_t)$ with one entry per objective,
+\begin{align}
+  r^{(1)}_t &= -\tfrac{\Delta t}{\kappa}\big(\rho_t [P^{\mathrm{sub}}_t]^+
+              + c_{\mathrm{dg}} P^{\mathrm{dg}}_t \nonumber\\
+            &\qquad\quad + c_{\mathrm{curt}} P^{\mathrm{curt}}_t
+              + c_{\mathrm{deg}} |P^{\mathrm{ess}}_t|\big), \label{eq:r-cost}\\
+  r^{(2)}_t &= -\tfrac{1}{\kappa}\, c_{\mathrm{sw}}
+              \textstyle\sum_{k} |d_{k,t} - d_{k,t-1}|, \label{eq:r-sw}\\
+  r^{(3)}_t &= -\tfrac{1}{\kappa}\, c_{v}
+              \textstyle\sum_{j} \big[\,|v_{j,t}-1| - 0.05\,\big]^+, \label{eq:r-v}
+\end{align}
+i.e., operating cost, switching cost and voltage-violation cost, where
+$\rho_t$ is the time-of-use price, $v_{j,t}$ the per-unit voltage of node
+$j$, $[\cdot]^+=\max(\cdot,0)$ and $\kappa=100$ a common reward scale. If the
+power flow fails to converge the episode terminates and
+$r^{(3)}_t$ is replaced by a fixed penalty. The control objective is the
+weighted return
+\begin{equation}
+  J(\pi) = \mathbb{E}_\pi\Big[\textstyle\sum_{t} \gamma^{t}\, r^{w}_t\Big],
+  \qquad r^{w}_t = \bm{w}^{\top}\bm{r}_t,
+  \label{eq:objective}
+\end{equation}
+with $\bm{w}=(1, 0.5, 1)$ and $\gamma=0.95$ unless stated otherwise.
+The end of a day is a \emph{truncation}, not a terminal state: all targets
+bootstrap from $s_{t+1}$ there, and only a power-flow failure sets the
+bootstrap mask $m_t=0$.
+
+\subsection{Factorized Hybrid Policy}
+\label{sec:rl-policy}
+
+Both proposed agents share the same policy structure. A multilayer perceptron
+(two hidden layers of 256 ReLU units) maps $s$ to one categorical head per
+discrete device and one tanh-squashed Gaussian head for all continuous
+set-points:
+\begin{gather}
+  \pi_\theta(\bm{d},\bm{c}\mid s)
+  = \textstyle\prod_{k=1}^{K}\pi_k(d_k\mid s)\cdot\pi_c(\bm{c}\mid s),\\
+  \bm{c} = \tanh(\bm{u}),\quad
+  \bm{u}\sim\mathcal{N}\big(\bm{\mu}_\theta(s), \mathrm{diag}\,\bm{\sigma}^2_\theta(s)\big).
+\end{gather}
+The log-likelihood therefore decomposes as
+\begin{multline}
+  \log\pi_\theta(a\mid s) = \sum_{k=1}^{K}\log\pi_k(d_k\mid s)\\
+  + \sum_{i=1}^{m}\Big[\log\mathcal{N}(u_i;\mu_i,\sigma_i^2)
+  - \log\big(1-\tanh^2 u_i\big)\Big].
+  \label{eq:logp}
+\end{multline}
+The factorization keeps the number of outputs linear in the number of devices
+($\sum_k n_k$ logits) instead of exponential ($\prod_k n_k$ joint options).
+In evaluation the deterministic action $(\arg\max_{d_k}\pi_k,\;\tanh\bm{\mu})$
+is used.
+
+\subsection{Multi-Critic Value Decomposition}
+\label{sec:rl-multicritic}
+
+The objectives in \eqref{eq:r-cost}--\eqref{eq:r-v} differ by orders of
+magnitude and in sparsity (voltage violations are rare, switching is
+frequent). A single critic trained on $r^w$ must absorb all of them in one
+value estimate. We instead learn one value per objective,
+$V^{(i)}(s)$ or $Q^{(i)}(s,a)$, $i=1,2,3$, on a shared trunk, and combine
+them in the policy update after a per-objective normalization. Because
+the value function is linear in the reward,
+$\sum_i w_i Q^{(i)} = Q^{w}$, the multi-critic agent optimizes the same
+objective \eqref{eq:objective} as the single-critic agent; only the critic
+structure and the gradient scaling differ. Three variants of each algorithm
+are compared:
+\begin{itemize}
+  \item \textbf{multi}: three reward heads with per-objective scaling;
+  \item \textbf{noscale}: three reward heads, combined with $\bm{w}$ only;
+  \item \textbf{single}: one head trained on the scalar $r^w$.
+\end{itemize}
+
+\subsection{Hybrid Multi-Critic PPO}
+\label{sec:rl-ppo}
+
+The on-policy agent follows PPO~\cite{schulman2017ppo}. The actor uses a
+state-independent log-standard deviation per set-point. The critic
+$V_\phi(s)\in\mathbb{R}^{H}$ is a separate network with $H=3$ heads (multi,
+noscale) or $H=1$ (single, trained on $r^w$). After each rollout of $N$
+transitions, generalized advantage estimation~\cite{schulman2016gae} is
+run for every head $i$:
+\begin{align}
+  \delta^{(i)}_t &= r^{(i)}_t + \gamma\, m_t\, V^{(i)}_\phi(s_{t+1})
+                   - V^{(i)}_\phi(s_t),\\
+  \hat A^{(i)}_t &= \delta^{(i)}_t + \gamma\lambda\,(1-e_t)\,\hat A^{(i)}_{t+1},
+\end{align}
+where $e_t=1$ at the end of an episode (terminated or truncated), so the
+sum is cut at day boundaries while the one-step target still bootstraps on
+truncation. The per-head advantages are combined into one scalar advantage.
+For the multi-critic agent each head is standardized over the rollout before
+weighting,
+\begin{equation}
+  \hat A_t = \sum_{i=1}^{3} w_i\,
+  \frac{\hat A^{(i)}_t - \bar A^{(i)}}{\max\!\big(\mathrm{std}(\hat A^{(i)}),\;
+  \epsilon \max_j \mathrm{std}(\hat A^{(j)})\big)},
+  \label{eq:ppo-adv}
+\end{equation}
+with floor $\epsilon=0.01$, which prevents a nearly constant objective (e.g.,
+no voltage violations in the rollout) from amplifying noise. The noscale
+variant uses $\sum_i w_i \hat A^{(i)}_t$ and the single variant uses the
+advantage of $r^w$; both are then standardized as a whole, as in standard PPO.
+The loss minimized over $E$ epochs of minibatches is
+\begin{equation}
+\begin{split}
+  \mathcal{L}(\theta,\phi) = & -\mathbb{E}_t\big[\min\big(\rho_t\hat A_t,\,
+     \mathrm{clip}(\rho_t,1\!\pm\!\epsilon_c)\hat A_t\big)\big]\\
+  & + \frac{c_{\mathrm{vf}}}{H}\sum_{i=1}^{H}\mathbb{E}_t\big[(V^{(i)}_\phi(s_t)
+      - \hat R^{(i)}_t)^2\big]\\
+  & - c_{\mathrm{ent}}\,\mathbb{E}_t\big[\mathcal{H}_d(s_t) + \mathcal{H}_u(s_t)\big],
+\end{split}
+\end{equation}
+where $\rho_t = \pi_\theta(a_t|s_t)/\pi_{\theta_{\mathrm{old}}}(a_t|s_t)$ is
+computed from the full hybrid log-probability \eqref{eq:logp},
+$\hat R^{(i)}_t = \hat A^{(i)}_t + V^{(i)}_\phi(s_t)$, $\mathcal{H}_d$ is the
+exact entropy of the categorical heads and $\mathcal{H}_u$ the entropy of the
+pre-tanh Gaussian. The pre-tanh sample $\bm{u}$ is stored in the rollout, so
+no inverse tanh is needed; the tanh correction in \eqref{eq:logp} cancels in
+$\rho_t$.
+
+\subsection{Hybrid Multi-Critic SAC}
+\label{sec:rl-sac}
+
+The off-policy agent extends soft actor-critic~\cite{haarnoja2018sac} to the
+hybrid action space, combining the discrete-SAC
+idea~\cite{christodoulou2019sacd} of exact expectations over discrete actions
+with re-parameterized sampling of the continuous part~\cite{delalleau2019hybrid}.
+
+\textit{Additive hybrid critic.}
+Enumerating all $\prod_k n_k$ discrete combinations is avoided by an
+additive critic over discrete devices,
+\begin{equation}
+  Q^{(i)}_\psi(s,\bm{d},\bm{c}) = \sum_{k=1}^{K} Q^{(i)}_{\psi,k}(s,\bm{c})[d_k],
+  \label{eq:additive-q}
+\end{equation}
+where a network with input $(s,\bm{c})$ outputs, for every objective $i$ and
+every device $k$, the value of each of its $n_k$ options. The expectation
+over the discrete policy is then exact and cheap,
+\begin{equation}
+\begin{split}
+  \bar Q^{(i)}_\psi(s,\bm{c}) &\triangleq
+  \mathbb{E}_{\bm{d}\sim\pi}\big[Q^{(i)}_\psi(s,\bm{d},\bm{c})\big]\\
+  &= \sum_{k=1}^{K}\sum_{j=0}^{n_k-1}\pi_k(j\mid s)\,
+    Q^{(i)}_{\psi,k}(s,\bm{c})[j],
+\end{split}
+  \label{eq:exact-exp}
+\end{equation}
+so no Gumbel-softmax relaxation or sampling of $\bm{d}$ is required. The
+same additive structure is used by the DQN baseline, so both critics are
+equally expressive; interactions between discrete devices are not modelled,
+while interactions with the state and the continuous set-points are.
+Two such networks $\psi_1,\psi_2$ with Polyak-averaged targets
+$\bar\psi_1,\bar\psi_2$ implement clipped double-Q learning; the minimum is
+taken per head.
+
+\textit{Entropy with two temperatures.}
+The discrete and continuous parts have entropies of different scale, so they
+get separate temperatures $\alpha_d,\alpha_c$. The entropy bonus of a state is
+\begin{equation}
+  b(s) = \alpha_d\,\mathcal{H}_d(s) - \alpha_c\log\pi_c(\bm{c}\mid s),
+  \qquad \bm{c}\sim\pi_c(\cdot\mid s),
+\end{equation}
+with $\mathcal{H}_d(s)=-\sum_k\sum_j\pi_k(j|s)\log\pi_k(j|s)$ exact. Each
+temperature is tuned automatically toward its own target,
+\begin{align}
+  \mathcal{L}(\alpha_d) &= \log\alpha_d\;\mathbb{E}\big[\mathcal{H}_d(s)
+                         - \bar{\mathcal{H}}_d\big],\\
+  \mathcal{L}(\alpha_c) &= -\log\alpha_c\;\mathbb{E}\big[\log\pi_c(\bm{c}|s)
+                         + \bar{\mathcal{H}}_c\big],
+\end{align}
+with $\bar{\mathcal{H}}_d = 0.5\sum_k \log n_k$ and $\bar{\mathcal{H}}_c = -m$.
+
+\textit{Critic targets.}
+For the multi-critic agent the critic has $3+1$ outputs: three reward heads
+$Q^{(i)}$ that fit plain (non-soft) returns of each objective, and one
+\emph{entropy head} $Q^{\mathcal{H}}$ that fits the discounted future entropy
+bonus. This way the bonus enters the return exactly once instead of being
+added to every objective. With
+$\bm{c}'\sim\pi_c(\cdot|s')$ and
+$V'_h = \min_{l=1,2}\bar Q^{(h)}_{\bar\psi_l}(s',\bm{c}')$ for every head $h$,
+the targets are
+\begin{align}
+  y^{(i)} &= r^{(i)} + \gamma\, m\, V'_{i}, \qquad i=1,2,3,\\
+  y^{\mathcal{H}} &= \gamma\, m\,\big(V'_{\mathcal{H}} + b(s')\big).
+\end{align}
+The single-critic agent uses one head and the standard soft target
+$y = r^{w} + \gamma m\,(V' + b(s'))$. Both twins regress the value of the
+stored action, $\sum_k Q_{\psi_l,k}(s,\bm{c})[d_k]$, to the target with a
+mean-squared error.
+
+\textit{Actor update.}
+With $\bm{c}=\tanh(\bm{\mu}_\theta+\bm{\sigma}_\theta\odot\bm{\xi})$,
+$\bm{\xi}\sim\mathcal{N}(0,I)$ re-parameterized and the discrete expectation
+\eqref{eq:exact-exp} computed exactly, the multi-critic actor maximizes
+\begin{equation}
+  J_\pi(\theta) = \mathbb{E}_{s}\Big[\sum_{i=1}^{3} w_i
+     \frac{\bar Q^{(i)}(s,\bm{c})}{\sigma_i}
+   + \bar Q^{\mathcal{H}}(s,\bm{c}) + b(s)\Big],
+  \label{eq:sac-actor}
+\end{equation}
+where $\bar Q^{(h)}$ is the per-head minimum of the two critics. The scale
+$\sigma_i$ is an exponential moving average (factor 0.99) of the minibatch
+standard deviation of $\bar Q^{(i)}$, floored at $0.01\max_j\sigma_j$; it is
+the off-policy counterpart of the advantage normalization
+\eqref{eq:ppo-adv}. Gradients reach the categorical heads through
+$\pi_k(j|s)$ in \eqref{eq:exact-exp} and $\mathcal{H}_d$, and the Gaussian
+head through the re-parameterized $\bm{c}$. The noscale variant sets
+$\sigma_i=1$, and the single-critic actor maximizes
+$\mathbb{E}[\bar Q(s,\bm{c}) + b(s)]$. Algorithm~\ref{alg:sac} summarizes
+one training run.
+
+\begin{algorithm}[t]
+\caption{Hybrid multi-critic SAC}
+\label{alg:sac}
+\begin{algorithmic}[1]
+\State Initialize actor $\theta$, twin critics $\psi_{1,2}$ with $3{+}1$ heads,
+       targets $\bar\psi_{l}\gets\psi_{l}$, $\alpha_d,\alpha_c$, buffer $\mathcal{D}$
+\For{each environment step}
+  \State $a \gets$ uniform random if warm-up, else $(\bm{d},\bm{c})\sim\pi_\theta(\cdot|s)$
+  \State Execute $a$, observe $\bm{r}$, $s'$, mask $m$; store $(s,a,\bm{r},s',m)$ in $\mathcal{D}$
+  \State Sample a minibatch from $\mathcal{D}$
+  \State Compute $y^{(1..3)}, y^{\mathcal{H}}$ with exact $\mathbb{E}_{\bm{d}'}$ and $\bm{c}'\sim\pi_c$
+  \State Update $\psi_{1,2}$ by MSE on the stored $(\bm{d},\bm{c})$
+  \State Update $\sigma_i$ (EMA of batch std of $\bar Q^{(i)}$)
+  \State Update $\theta$ by ascending \eqref{eq:sac-actor}
+  \State Update $\alpha_d,\alpha_c$ toward $\bar{\mathcal{H}}_d,\bar{\mathcal{H}}_c$
+  \State $\bar\psi_l \gets \tau\psi_l + (1-\tau)\bar\psi_l$
+\EndFor
+\end{algorithmic}
+\end{algorithm}
+
+\subsection{Baselines}
+\label{sec:rl-baselines}
+
+\textit{Multi-head DQN.} Following the RL-VVC benchmark~\cite{gao2022rlvvc},
+each continuous set-point is discretized into $L=7$ levels in $[-1,1]$ and
+treated as an additional discrete head; a single Q-network outputs one head
+per device and the Q-value of a joint action is the sum of the chosen head
+values. The target is
+$y = r^{w} + \gamma m \sum_k \max_{a_k} Q_{\bar\phi,k}(s',a_k)$, with
+$\epsilon$-greedy exploration decaying linearly from 1.0 to 0.02 and hard
+target updates every 500 steps.
+
+\textit{Rule-based control.} The built-in OpenDSS regulator and capacitor
+controllers act on the discrete devices, with idle DERs.
+
+
+
+\begin{table}[t]
+\centering
+\caption{Hyperparameters}
+\label{tab:hyper}
+\setlength{\tabcolsep}{3pt}
+\footnotesize
+\begin{tabular}{@{}lccc@{}}
+\toprule
+ & PPO & SAC & DQN \\
+\midrule
+Hidden layers            & $256\times2$ & $256\times2$ & $120\times2$ \\
+Learning rate            & $3\cdot10^{-4}$ & $3\cdot10^{-4}$ & $5\cdot10^{-4}$ \\
+Discount $\gamma$        & 0.95 & 0.95 & 0.95 \\
+Rollout / buffer size    & 2048 & $10^5$ & $10^5$ \\
+Minibatch                & 256 & 256 & 64 \\
+Epochs per rollout       & 10 & -- & -- \\
+Clip $\epsilon_c$ / GAE $\lambda$ & 0.2 / 0.95 & -- & -- \\
+Value / entropy coef.    & 0.5 / 0.01 & -- & -- \\
+Max grad.\ norm          & 0.5 & -- & -- \\
+Polyak $\tau$            & -- & 0.005 & -- \\
+Warm-up steps            & -- & 2000 & -- \\
+Target entropy (d / c)   & -- & $0.5\sum_k\!\log n_k$ / $-m$ & -- \\
+$\sigma_i$ EMA / floor   & -- / 0.01 & 0.99 / 0.01 & -- \\
+Exploration              & policy & policy & $\epsilon$: 1$\to$0.02 \\
+Objective weights $\bm{w}$ & \multicolumn{3}{c}{(1, 0.5, 1)} \\
+Training steps           & \multicolumn{3}{c}{$3\times10^{5}$} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+
+
+
+
+% =====================================================================
+% Results section (IEEEtran), batch b2, IEEE 13-bus, 3 seeds.  2026-12-08
+% Figures: put the folder figures/ of this zip next to main.tex (or change \graphicspath).
+% Required in the preamble (in addition to rl_algorithm.tex's packages):
+%   \usepackage{graphicx}
+%   \usepackage{multirow}
+%   \graphicspath{{figures/}}
+% Labels used from rl_algorithm.tex: eq:objective, eq:ppo-adv, eq:sac-actor,
+%   sec:rl-multicritic, sec:rl-baselines, tab:hyper.
+%
+% NOTE: these runs use the batch-2 settings. Other sections still describe the older setup:
+%   - gamma = 0.99 (Sec. III-A and Table II say 0.95)
+%   - PPO 6e5 env steps, SAC and DQN 3e5 (Table II says 3e5 for all)
+%   - 20 observations incl. v_min, v_max and three controller sensor voltages (Sec. III-A says 15)
+%   - day split 335 train / 68 val / 173 test (Sec. I-C says 70 % / 30 %)
+%   - rule-based: battery on a fixed timetable (charge 00-06 h, discharge 16-21 h), PV at
+%     unity power factor, diesel off (Sec. III-F says "idle DERs")
+%   - action dead zone 0.1 for PV and diesel; loss-only reward variant (not defined in Sec. III)
+% =====================================================================
+
+\section{Results}
+\label{sec:results}
+
+\subsection{Experimental Setup}
+\label{sec:res-protocol}
+
+\textit{Feeders.} The IEEE 123-bus feeder is our main test system and the
+13-bus feeder a secondary one (Table~\ref{tab:devices}). On the 123-bus feeder
+the state has 35 features, on the 13-bus feeder 20. Both feeders use the same
+hyperparameters, training budgets, checkpoint selection and test days.
+
+\textit{Training and selection.} PPO is trained for $6\times10^5$
+environment steps, SAC and DQN for $3\times10^5$, with $\gamma=0.99$ and
+$\bm{w}=(1,0.5,1)$. Every 10$^4$ steps the deterministic policy is scored on
+30 validation days, and the checkpoint with the lowest weighted validation
+cost is kept. It is then evaluated once on the 173 unseen test days. Each
+trained configuration is run with three seeds and we report the mean
+$\pm$ standard deviation over seeds; the rule-based controller is
+deterministic and evaluated once. Hyperparameters are listed in
+Table~\ref{tab:hyper}.
+
+\textit{Metrics.} Each metric is averaged over the test days:
+\begin{itemize}
+  \item the \emph{return} $R = -\sum_{t}(C_t + w_2 S_t + w_3 U_t)$ in \$/day
+        with the base weights $\bm{w}=(1,0.5,1)$, i.e.\ the undiscounted
+        objective (\ref{eq:objective}) that the agents are trained and
+        selected on. A tap or capacitor operation thus costs \$18.75 and one pu of
+        violation \$187.5. Every variant, including those trained with other
+        weights, another reward unit or the loss-only reward, is scored with
+        these same weights, so $R$ is directly comparable; higher is better;
+  \item the operating cost $\sum_t C_t$ (\$/day) and the network losses (kWh/day);
+  \item the number of tap and capacitor operations per day;
+  \item the share of time intervals with at least one node outside $1\pm0.05$\,pu
+        (\emph{violation steps}, \%);
+  \item the total violation magnitude summed over the 48 intervals and all nodes $\sum_t\sum_j[|V_{j,t}-1|-0.05]^+$
+        (pu/day).
+\end{itemize}
+
+\textit{Limitation of the 123-bus model.} In our model regulator~4 is a single ganged
+three-phase unit with one voltage sensor, instead of the three single-phase units of
+the standard feeder, and the loads are scaled to a higher level than on the 13-bus
+feeder. With these settings the built-in controllers hold a part of the feeder above
+1.05\,pu most of the time, and the rule-based controller has violations in 89\,\% of the
+steps (Table~\ref{tab:main}). The rule-based baseline is therefore weak on this
+feeder, and the gains over it should be read with that in mind; the comparison
+between the learning agents is not affected.
+
+\textit{Experiment groups.} We run four groups of experiments:
+\begin{enumerate}
+  \item \emph{main comparison} of the multi-critic hybrid agents with the
+        rule-based controller and the multi-head DQN (Section~\ref{sec:res-rq1});
+  \item \emph{ablation} of the critic design and of the cost term of the reward
+        (Section~\ref{sec:res-rq2});
+  \item \emph{sensitivity} to the voltage weight $w_3$ (Section~\ref{sec:res-rq3});
+  \item \emph{invariance} to the unit of the voltage objective (Section~\ref{sec:res-tsv}).
+\end{enumerate}
+Groups 1 and 2 run on both feeders; Table~\ref{tab:main} lists all their test
+results, and each figure shows the 123-bus feeder in panel (a) and the 13-bus
+feeder in panel (b). Groups 3 and 4 run on the 13-bus feeder only.
+
+\begin{table*}[t]
+  \centering
+  \caption{Test results of groups 1 and 2 (173 test days; mean $\pm$ std over 3 seeds; rule-based: one deterministic run). Return $R$ is weighted with the base weights $\bm{w}=(1,0.5,1)$ for every method. Best value within each PPO and SAC block in bold.}
+  \label{tab:main}
+  \footnotesize
+  \setlength{\tabcolsep}{3.5pt}
+  \begin{tabular}{lllcccccc}
+    \toprule
+    Feeder & & Method & Return $R$ (\$/day) & Cost (\$/day) & Loss (kWh/day) & Switching (ops/day) & Viol.\ steps (\%) & Viol.\ (pu/day) \\
+    \midrule
+    \multirow{10}{*}{123-bus}
+    & \multirow{2}{*}{Baseline}
+      & Rule-based        & $-31283$           & $16774$            & $3468$          & $124.2$            & $89.0$            & $64.959$ \\
+    & & DQN               & $-24260 \pm 573$   & $17222 \pm 102$    & $2874 \pm 160$  & $222.4 \pm 11.2$   & $84.9 \pm 1.5$    & $15.297 \pm 1.565$ \\
+    \cmidrule(l){2-9}
+    & \multirow{4}{*}{PPO}
+      & multi             & $-18580 \pm 87$    & $17353 \pm 173$    & $2791 \pm 46$   & $45.8 \pm 4.9$     & $\mathbf{25.6 \pm 3.1}$ & $1.962 \pm 0.329$ \\
+    & & single            & $-18573 \pm 219$   & $17302 \pm 47$     & $2628 \pm 133$  & $\mathbf{31.8 \pm 4.2}$ & $32.8 \pm 10.3$ & $3.599 \pm 1.494$ \\
+    & & no-scale          & $\mathbf{-18438 \pm 110}$ & $\mathbf{17204 \pm 213}$ & $2665 \pm 84$ & $41.5 \pm 2.3$ & $26.8 \pm 2.8$ & $2.430 \pm 0.690$ \\
+    & & multi, loss-only  & $-18974 \pm 55$    & $17734 \pm 48$     & $\mathbf{2499 \pm 151}$ & $49.0 \pm 4.1$ & $30.7 \pm 7.7$  & $\mathbf{1.715 \pm 0.298}$ \\
+    \cmidrule(l){2-9}
+    & \multirow{4}{*}{SAC}
+      & multi             & $-19332 \pm 170$   & $17292 \pm 61$     & $2594 \pm 66$   & $82.1 \pm 2.4$     & $35.0 \pm 2.4$    & $2.676 \pm 0.441$ \\
+    & & single            & $-22425 \pm 221$   & $\mathbf{17069 \pm 40}$ & $2687 \pm 36$ & $217.9 \pm 6.8$  & $71.1 \pm 4.7$    & $6.778 \pm 0.762$ \\
+    & & no-scale          & $-21111 \pm 571$   & $17183 \pm 139$    & $2580 \pm 33$   & $152.6 \pm 12.8$   & $61.6 \pm 5.3$    & $5.684 \pm 1.133$ \\
+    & & multi, loss-only  & $\mathbf{-18826 \pm 194}$ & $17353 \pm 108$ & $\mathbf{2446 \pm 55}$ & $\mathbf{61.4 \pm 3.5}$ & $\mathbf{27.0 \pm 3.1}$ & $\mathbf{1.718 \pm 0.133}$ \\
+    \midrule
+    \multirow{10}{*}{13-bus}
+    & \multirow{2}{*}{Baseline}
+      & Rule-based        & $-8508$            & $7875$             & $925$           & $22.5$             & $30.2$            & $1.123$ \\
+    & & DQN               & $-8988 \pm 106$    & $8211 \pm 108$     & $845 \pm 99$    & $28.1 \pm 7.6$     & $39.7 \pm 2.7$    & $1.340 \pm 0.369$ \\
+    \cmidrule(l){2-9}
+    & \multirow{4}{*}{PPO}
+      & multi             & $-8643 \pm 39$     & $8457 \pm 62$      & $950 \pm 190$   & $5.7 \pm 1.3$      & $\mathbf{21.3 \pm 2.5}$ & $\mathbf{0.422 \pm 0.036}$ \\
+    & & single            & $\mathbf{-8448 \pm 67}$ & $\mathbf{8266 \pm 48}$ & $850 \pm 59$ & $3.4 \pm 0.6$ & $26.0 \pm 5.3$  & $0.630 \pm 0.129$ \\
+    & & no-scale          & $-8587 \pm 76$     & $8323 \pm 63$      & $810 \pm 12$    & $7.4 \pm 2.2$      & $30.9 \pm 4.9$    & $0.665 \pm 0.098$ \\
+    & & multi, loss-only  & $-9080 \pm 65$     & $8929 \pm 37$      & $\mathbf{709 \pm 21}$ & $\mathbf{2.7 \pm 0.7}$ & $27.3 \pm 5.8$ & $0.536 \pm 0.154$ \\
+    \cmidrule(l){2-9}
+    & \multirow{4}{*}{SAC}
+      & multi             & $\mathbf{-8811 \pm 110}$ & $8640 \pm 143$ & $755 \pm 20$   & $4.9 \pm 1.8$      & $\mathbf{20.0 \pm 2.0}$ & $\mathbf{0.422 \pm 0.052}$ \\
+    & & single            & $-9229 \pm 218$    & $\mathbf{8386 \pm 111}$ & $849 \pm 13$ & $28.7 \pm 3.3$    & $37.9 \pm 1.7$    & $1.626 \pm 0.257$ \\
+    & & no-scale          & $-9113 \pm 22$     & $8447 \pm 21$      & $779 \pm 19$    & $24.8 \pm 3.3$     & $35.3 \pm 3.9$    & $1.071 \pm 0.161$ \\
+    & & multi, loss-only  & $-9034 \pm 15$     & $8932 \pm 7$       & $\mathbf{721 \pm 17}$ & $\mathbf{0.3 \pm 0.2}$ & $28.7 \pm 1.7$ & $0.513 \pm 0.049$ \\
+    \bottomrule
+  \end{tabular}
+\end{table*}
+
+\begin{figure*}[t]
+  \centering
+  \subfloat[IEEE 123-bus (log violation axis)]{\includegraphics[width=0.49\textwidth]{fig_cost_violation_log_b2-123.png}\label{fig:cv-123}}
+  \hfill
+  \subfloat[IEEE 13-bus]{\includegraphics[width=0.49\textwidth]{fig_cost_violation_b2-13.png}\label{fig:cv-13}}
+  \caption{Test trade-off of all methods of groups 1 and 2. The $y$-axis adds
+  the switching penalty to the operating cost, so every dashed curve is a line of
+  equal return $R$; down and to the left is better. Bars: std over 3 seeds;
+  vermilion markers: loss-only reward.}
+  \label{fig:cost-violation}
+\end{figure*}
+
+\begin{figure*}[t]
+  \centering
+  \subfloat[IEEE 123-bus]{\includegraphics[width=0.49\textwidth]{fig_return_breakdown_b2-123.png}\label{fig:rb-123}}
+  \hfill
+  \subfloat[IEEE 13-bus]{\includegraphics[width=0.49\textwidth]{fig_return_breakdown_b2-13.png}\label{fig:rb-13}}
+  \caption{Decomposition of $-R$ into operating cost, weighted switching
+  penalty and weighted voltage penalty (test, mean over 3 seeds; bar at the
+  end: std of $R$). Note the different $x$-ranges.}
+  \label{fig:breakdown}
+\end{figure*}
+
+\begin{figure*}[t]
+  \centering
+  \subfloat[IEEE 123-bus]{\includegraphics[width=0.49\textwidth]{fig_daily_diff_b2-123.png}\label{fig:dd-123}}
+  \hfill
+  \subfloat[IEEE 13-bus]{\includegraphics[width=0.49\textwidth]{fig_daily_diff_b2-13.png}\label{fig:dd-13}}
+  \caption{Daily return of each method minus that of the rule-based controller
+  on the 173 test days (seeds averaged per day). Boxes: quartiles and median;
+  right column: share of days on which the method is better than the rule.}
+  \label{fig:daily-diff}
+\end{figure*}
+
+\begin{figure*}[t]
+  \centering
+  \subfloat[IEEE 123-bus, test day 553]{\includegraphics[width=0.49\textwidth]{fig_example_day_b2-123.png}\label{fig:ex-123}}
+  \hfill
+  \subfloat[IEEE 13-bus, test day 465]{\includegraphics[width=0.49\textwidth]{fig_example_day_b2-13.png}\label{fig:ex-13}}
+  \caption{One test day, rule-based controller versus the multi-critic agents
+  (seed 0). The day is the one on which the return gain of PPO-multi over the
+  rule is closest to its median gain. Voltage panel: highest and lowest node
+  voltage; shaded: $1\pm0.05$\,pu.}
+  \label{fig:example-day}
+\end{figure*}
+
+\subsection{Group 1: Main Comparison}
+\label{sec:res-rq1}
+
+The upper rows of each feeder in Table~\ref{tab:main} and
+Figs.~\ref{fig:cost-violation}--\ref{fig:example-day} compare the two
+multi-critic hybrid agents with the rule-based controller and the multi-head
+DQN.
+
+\textit{IEEE 123-bus feeder.} All learning agents improve on the rule-based
+controller, and the two hybrid agents by far the most. PPO-multi reaches
+$R=-18580\pm87$\,\$/day against $-31283$\,\$/day, a gain of \$12\,700/day
+(41\,\%). It cuts the violation steps from 89.0 to 25.6\,\%, the violation
+magnitude from 65.0 to 2.0\,pu/day and the switching from 124 to 46 operations
+per day. Fig.~\ref{fig:rb-123} shows where the gain comes from: the voltage
+penalty falls by \$11\,800/day and the switching penalty by \$1\,500/day,
+while the operating cost rises by \$580/day. The gain is consistent over days
+(Fig.~\ref{fig:dd-123}): the seed-averaged PPO-multi is better than the rule
+on all 173 test days, with a median gain of \$12\,600/day and a smallest gain
+of \$4\,200/day. SAC-multi follows with $-19332\pm170$\,\$/day, 35.0\,\%
+violation steps and 82 operations per day; it is also better on every test day
+(median gain \$11\,800/day).
+
+The discretized DQN lags behind the hybrid agents. It improves the return over
+the rule by \$7\,000/day, mostly through a smaller violation magnitude
+(15.3\,pu/day), but it still violates in 85\,\% of the steps and switches far
+more than any other method (222 operations per day), so its switching penalty
+(\$4\,200/day) is the largest in Fig.~\ref{fig:rb-123}. A likely reason is the
+coarse control: with seven levels per set-point the continuous DER set-points
+cannot be placed finely, and the taps and capacitors are used instead.
+
+Fig.~\ref{fig:ex-123} shows how the hybrid agents operate. On this day the
+rule-based controller keeps the highest node voltage above 1.05\,pu all day
+and up to about 1.10\,pu in the evening, when it raises the tap of
+regulator~1 to about 31 and keeps four capacitor steps on. Both agents hold
+the highest voltage at about 1.05\,pu with the tap at 17--24 and two or three
+capacitor steps; the lowest voltage dips slightly below 0.95\,pu only in the
+evening peak. Both agents run the diesel generator for most of the day
+(several hundred kW), which the rule-based controller does not use; this is
+the source of their higher operating cost.
+
+\textit{IEEE 13-bus feeder.} On the smaller feeder no learning agent clearly
+beats the rule-based controller on the weighted return. PPO-single comes
+closest ($-8448\pm67$ vs.\ $-8508$\,\$/day, within one seed std, better on
+52\,\% of the test days, Fig.~\ref{fig:dd-13}); PPO-multi is
+\$135/day worse ($-8643\pm39$, better on 25\,\% of the days) and SAC-multi
+\$300/day worse ($-8811\pm110$, 11\,\%). The hybrid agents still operate the
+feeder more gently: PPO-multi and SAC-multi have violations in 21 and 20\,\% of
+the steps against 30\,\%, about 38\,\% of the rule's violation magnitude (0.42
+vs.\ 1.12\,pu/day) and 5--6 instead of 22.5 operations per day. On this feeder
+the penalties of the rule-based controller are small, however: \$420/day for
+switching and \$210/day for violations (Fig.~\ref{fig:rb-13}). Removing both
+entirely would save at most \$630/day, while the agents pay \$580/day
+(PPO-multi) and \$765/day (SAC-multi) more operating cost. On the 13-bus
+feeder the comparison is therefore a trade-off between operating cost and
+voltage quality (Fig.~\ref{fig:cv-13}) rather than a clear gain. The
+example day (Fig.~\ref{fig:ex-13}) shows the same pattern as on the 123-bus
+feeder: the agents run the diesel generator and switch the capacitor not at
+all, and in addition they keep the battery charged through the evening price
+peak, which the rule-based controller uses for discharging. The DQN is the
+weakest method on this feeder ($-8988\pm106$\,\$/day, better on 2\,\% of the
+days), with the most violation steps of the learning agents (39.7\,\%).
+
+\subsection{Group 2: Ablation Study}
+\label{sec:res-rq2}
+
+The PPO and SAC blocks of Table~\ref{tab:main} isolate the critic design of
+Section~\ref{sec:rl-multicritic} (single, no-scale, multi) and the cost term
+of the reward (loss-only); Fig.~\ref{fig:ablation-curves} shows the training
+of the critic variants on the 123-bus feeder.
+
+\begin{figure*}[t]
+  \centering
+  \subfloat[PPO]{\includegraphics[width=0.49\textwidth]{fig_ablation_curves_ppo_b2-123.png}\label{fig:abl-ppo}}
+  \hfill
+  \subfloat[SAC]{\includegraphics[width=0.49\textwidth]{fig_ablation_curves_sac_b2-123.png}\label{fig:abl-sac}}
+  \caption{Training of the critic variants on the IEEE 123-bus feeder: training
+  return (left, log scale) and weighted validation score (right, lower is
+  better), mean over 3 seeds, shaded $\pm1$ std; dots mark the selected
+  checkpoint of each seed; grey line: rule-based controller.}
+  \label{fig:ablation-curves}
+\end{figure*}
+
+\textit{SAC.} For SAC the multi-critic design is decisive on both feeders. On
+the 123-bus feeder SAC-multi raises the return over SAC-single by
+\$3\,100/day, halves the violation steps (35.0 vs.\ 71.1\,\%) and switches less
+than half as often (82 vs.\ 218 operations per day). SAC-noscale lies in between
+($-21111$\,\$/day, 61.6\,\%, 153 operations per day): the separate heads give
+\$1\,300/day of the gain and the per-objective scaling $1/\sigma_i$ in
+(\ref{eq:sac-actor}) the remaining \$1\,800/day. On the 13-bus feeder the gain is
+\$420/day (20.0 vs.\ 37.9\,\% violation steps, 4.9 vs.\ 28.7 operations per
+day), and SAC-noscale is close to SAC-single (35.3\,\%, 24.8 operations per
+day), so there the scaling accounts for nearly all of it.
+Fig.~\ref{fig:abl-sac} shows that the multi-critic SAC starts from a much
+worse validation score, above the rule-based controller, and needs about
+$10^5$ steps to pass the single-critic variants, which improve only slowly after
+their first $5\times10^4$ steps. Its selected checkpoints lie between 2.3 and
+$2.8\times10^5$ steps.
+
+\textit{PPO.} For PPO the critic design hardly changes the return at the base
+weights. On the 123-bus feeder the three variants lie within \$150/day of each
+other ($-18438$ to $-18580$\,\$/day, about 1.5 seed std apart at most), and their
+validation scores coincide from about $2\times10^5$ steps
+(Fig.~\ref{fig:abl-ppo}). They sit at different points of the trade-off:
+PPO-single switches least (32 operations per day) but has more and less
+consistent violations ($32.8\pm10.3$\,\% of the steps), while PPO-multi has the
+fewest violation steps with a small seed spread ($25.6\pm3.1$\,\%). On the
+13-bus feeder PPO-single has the best return ($-8448$ vs.\ $-8643$\,\$/day for
+PPO-multi) and PPO-multi again the fewest violations (21.3 vs.\ 26.0 and
+30.9\,\%). The case for the multi-critic PPO therefore rests on its behaviour
+when the weights or the reward units change (Sections~\ref{sec:res-rq3}
+and~\ref{sec:res-tsv}).
+
+\textit{Loss-only reward.} Replacing the money cost $r^{(1)}$ by the network
+losses, the usual VVC objective, gives the lowest losses of each algorithm on
+both feeders (123-bus: 2499 and 2446 vs.\ 2791 and 2594\,kWh/day for PPO- and
+SAC-multi; 13-bus: 709 and 721 vs.\ 950 and 755\,kWh/day). On the 13-bus feeder
+it costs \$470/day (PPO) and \$290/day (SAC) more and lowers the return of both
+agents by \$440 and \$220/day, with more violation steps (27--29 vs.\
+20--21\,\%). On the 123-bus feeder it lowers the return of PPO by \$390/day
+(cost $+\$380$/day), but SAC trained on losses achieves a \emph{better} return
+than SAC-multi ($-18826\pm194$ vs.\ $-19332\pm170$\,\$/day), with fewer
+violation steps (27.0 vs.\ 35.0\,\%), less switching (61 vs.\ 82 operations per
+day) and almost the same cost (+\$60/day). We have not yet established why the
+cost-aware SAC agent is worse here. A cost-aware reward is thus needed for PPO
+on both feeders and for SAC on the 13-bus feeder, but not for SAC on the
+123-bus feeder.
+
+\subsection{Group 3: Sensitivity to the Voltage Weight}
+\label{sec:res-rq3}
+
+On the 13-bus feeder we vary $w_3\in\{0.25,0.5,1,2,4\}$ with $w_1=1$,
+$w_2=0.5$ fixed; each run selects its checkpoint with its own weights.
+Since each run optimizes a different objective, Table~\ref{tab:w3} reports the
+operating metrics rather than the return.
+
+\begin{table}[t]
+  \centering
+  \caption{Voltage-weight sweep on the IEEE 13-bus feeder (test, mean over 3 seeds). Violation steps (\%) and switching (ops/day); $w_3=1$ is the run of Table~\ref{tab:main}.}
+  \label{tab:w3}
+  \setlength{\tabcolsep}{4pt}
+  \begin{tabular}{llccccc}
+    \toprule
+    & & \multicolumn{5}{c}{$w_3$} \\
+    \cmidrule(lr){3-7}
+    Method & & 0.25 & 0.5 & 1 & 2 & 4 \\
+    \midrule
+    \multirow{2}{*}{PPO-multi}  & viol.\ \% & 30.0 & 23.5 & 21.3 & 21.2 & 17.6 \\
+                                & ops/day   & 3.4  & 4.3  & 5.7  & 8.3  & 7.5 \\
+    \midrule
+    \multirow{2}{*}{PPO-single} & viol.\ \% & 47.0 & 47.8 & 26.0 & 23.2 & 23.4 \\
+                                & ops/day   & 5.9  & 3.9  & 3.4  & 4.7  & 4.1 \\
+    \midrule
+    \multirow{2}{*}{SAC-multi}  & viol.\ \% & 28.4 & 21.8 & 20.0 & 25.2 & 19.4 \\
+                                & ops/day   & 1.4  & 6.1  & 4.9  & 10.7 & 30.9 \\
+    \midrule
+    \multirow{2}{*}{SAC-single} & viol.\ \% & 57.8 & 46.7 & 37.9 & 31.3 & 29.8 \\
+                                & ops/day   & 31.7 & 27.0 & 28.7 & 26.0 & 26.8 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\textit{PPO-multi} moves smoothly along the trade-off: as $w_3$ grows from
+0.25 to 4, violation steps fall almost monotonically from 30.0 to 17.6\,\%,
+the violation magnitude halves (0.74 to 0.36\,pu/day) and the cost rises
+from \$8305 to \$8623/day, with a seed std of at most 4 points at
+every $w_3$. \textit{PPO-single} instead jumps: for $w_3\le0.5$ it largely gives up
+on voltage (47--48\,\% violation steps, with a seed std of 16--20 points, i.e.\
+some seeds do and some do not regulate), and between $w_3=0.5$ and 1 it drops
+to 26\,\%, after which it saturates at about 23\,\%.
+
+\textit{SAC-multi} does not show the smooth response. Its violations are
+non-monotone in $w_3$ (25.2\,\% at $w_3=2$ vs.\ 20.0\,\% at $w_3=1$) and for
+$w_3\ge2$ switching grows strongly, to 30.9 operations per day at $w_3=4$, more
+than the rule-based controller. With a large $w_3$ the switching term has only a
+small share of the actor objective (\ref{eq:sac-actor}), and the agent
+trades many tap operations for small voltage gains. \textit{SAC-single} responds monotonically, but at a
+high violation level (30--58\,\%) and with 26--32 operations per day for
+every $w_3$.
+
+\subsection{Group 4: Invariance to the Unit of an Objective}
+\label{sec:res-tsv}
+
+The per-objective scaling should make the weights express relative importance
+independently of the unit in which each objective is measured. To test this
+on the 13-bus feeder we multiply the voltage reward $r^{(3)}$ by a factor
+$f\in\{0.25,4\}$, which is the same as quoting the violation price $c_v$ in
+another unit, while all other settings, the weights and the checkpoint
+selection (in physical units) stay fixed. For the single critic, $f$ is exactly
+a change of $w_3$; a scale-invariant agent should not react.
+Table~\ref{tab:tsv} lists the violation steps and their change against $f=1$
+in units of the seed standard deviation (pooled over the two configurations).
+
+\begin{table}[t]
+  \centering
+  \caption{Rescaling the voltage reward by $f$ on the IEEE 13-bus feeder (test, 3 seeds). Violation steps (\%) and the change against $f=1$ in seed standard deviations, $|\Delta|/s$.}
+  \label{tab:tsv}
+  \setlength{\tabcolsep}{4pt}
+  \begin{tabular}{lccccc}
+    \toprule
+    & \multicolumn{3}{c}{Violation steps (\%)} & \multicolumn{2}{c}{$|\Delta|/s$} \\
+    \cmidrule(lr){2-4}\cmidrule(lr){5-6}
+    Method & $f=0.25$ & $f=1$ & $f=4$ & $0.25$ & $4$ \\
+    \midrule
+    PPO-multi   & 24.0 & 21.3 & 22.2 & 0.5 & 0.2 \\
+    PPO-single  & 46.7 & 26.0 & 24.4 & 1.2 & 0.3 \\
+    PPO-noscale & 49.9 & 30.9 & 25.4 & 1.0 & 0.8 \\
+    \midrule
+    SAC-multi   & 27.5 & 20.0 & 20.1 & 1.9 & 0.1 \\
+    SAC-single  & 55.3 & 37.9 & 29.8 & 5.6 & 1.4 \\
+    SAC-noscale & 49.6 & 35.3 & 27.9 & 2.1 & 1.9 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\textit{PPO-multi} is invariant: for every metric (return, cost, switching,
+violation steps and magnitude) the change is at most 1.2 seed standard
+deviations, and at $f=0.25$ it does not follow the corresponding weight
+change ($24.0\,\%$ vs.\ $30.0\,\%$ violation steps for $w_3=0.25$).
+\textit{PPO-single} and \textit{PPO-noscale} react to $f=0.25$ like a lower
+voltage weight: violation steps rise by about 20 points. PPO-single with
+$f=0.25$ or 4 matches PPO-single with $w_3=0.25$ or 4 within the seed spread,
+as it must, since the training objectives are identical.
+
+\textit{SAC-multi} is invariant to $f=4$ (all changes $\le$1.4 std), but not
+fully to $f=0.25$: violation steps rise by 7.5 points (1.9 std) and switching
+from 4.9 to 7.7 operations per day, close to SAC-multi with $w_3=0.25$ (28.4\,\%). The
+lower bound on $\sigma_i$ (0.01$\,\max_j\sigma_j$) is not the cause: in the
+$f=0.25$ run (seed~0) the voltage scale stayed above the bound, 0.138 vs.\
+0.111 over the last $3\times10^4$ steps, with no update below it. The cause
+of the residual dependence is still open. SAC-single and
+SAC-noscale are clearly not invariant: at $f=0.25$ their violation steps
+rise by 17 and 14 points (5.6 and 2.1 std).
+
+For no method does $f=4$ increase the violations beyond the seed spread, so
+this direction does not separate the designs. In summary, the per-objective scaling removes the
+dependence on the reward unit for PPO and reduces it, though not completely,
+for SAC, while the single and no-scale critics treat a change of unit as a
+change of priority.
+
+% ============================================================================
+% Other edits to make by hand (outside this section):
+%  * Abstract / contributions item 4 / conclusion: 123-bus is now the main feeder;
+%    RQ list has no question for group 4 (unit invariance).
+%  * Sec. III-A says the 13-bus state has 15 features; with the batch-2 code it is 20
+%    (123-bus: 35).
+% ============================================================================
+
+
+\section{Code Status \& Resources Used}
+
+\section{Conclusion and Future Directions}
+
+\bibliographystyle{IEEEtran}
+\bibliography{refs}
+
+\end{document}
