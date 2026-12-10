@@ -6,7 +6,7 @@
 #   -> 37 configs x 2 seeds = 74 runs; rule needs no seeds.
 # GPUs 0, 1, 3 only (Lu: do not use GPU 2). PPO 600k steps, SAC / DQN 300k.
 # Pool of PAR runs at a time (16 CPUs), longest (SAC) first.
-# After all training: test + val eval of every method (all seeds 0-2), tables/figures -> figures/b2/13(_val).
+# After all training: test eval of every method (all seeds 0-2), tables/figures -> figures/b2/13.
 # Usage (from the project root): nohup bash scripts/run_b2_s12_13.sh > logs/b2/13/queue_s12.out 2>&1 &
 set -u
 cd "$(dirname "$0")/.."
@@ -37,8 +37,6 @@ echo "$(date '+%F %T') TRAINING DONE"
 
 ALL=(rule "${METHODS[@]}")
 python evaluate.py --tag $TAG --feeder 13 --jobs 8 --method "${ALL[@]}"
-python evaluate.py --tag $TAG --feeder 13 --jobs 8 --split val --method "${ALL[@]}"
 python -m plots.test_figures --feeder 13 --results results/$TAG
-python -m plots.test_figures --feeder 13 --results results/$TAG --split val
 python -m plots.train_curves --feeder 13 --results results/$TAG
 echo "$(date '+%F %T') ALL DONE"

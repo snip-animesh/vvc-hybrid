@@ -4,9 +4,9 @@
 #   rule (done), dqn / ppo_multi / sac_multi 5 seeds; ppo,sac _single / _noscale / _multi_loss 3 seeds.
 #   sac_multi s0-2 and sac_single s0-2 were already started at 18:38 by the stopped w3 queue
 #   (scripts/archive/run_b2_w3_13_stopped.sh) and are not started again here.
-#   -> wait for every b2 training run, test + val eval, tables/figures -> figures/b2/13.   "MAIN DONE"
+#   -> wait for every b2 training run, test eval, tables/figures -> figures/b2/13.   "MAIN DONE"
 # Phase 2 = w3 sweep: {ppo,sac}_{multi,single} x w3 {0.25, 4} x seeds 0-2 (w3 = 1 = phase-1 runs).
-#   -> test + val eval of those runs, redraw tables/figures.                               "ALL DONE"
+#   -> test eval of those runs, redraw tables/figures.                               "ALL DONE"
 # Steps: PPO 600k, SAC / DQN 300k. SAC first in each phase (longest).
 # Usage (from the project root): nohup bash scripts/run_b2_13.sh > logs/b2/13/queue.out 2>&1 &
 set -u
@@ -24,7 +24,6 @@ train_queue() {   # stdin: "method seed" lines
 wait_b2() { while pgrep -f "python train.py .*--tag $TAG" > /dev/null; do sleep 60; done; }
 evaluate() {   # args: methods
   python evaluate.py --tag $TAG --feeder 13 --jobs 8 --method "$@"
-  python evaluate.py --tag $TAG --feeder 13 --jobs 8 --split val --method "$@"
   python -m plots.test_figures --feeder 13 --results results/$TAG
   python -m plots.train_curves --feeder 13 --results results/$TAG
 }

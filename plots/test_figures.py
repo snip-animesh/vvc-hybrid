@@ -46,6 +46,7 @@ matplotlib.use("Agg")                      # draw to files, no window (works on 
 import matplotlib.colors
 import matplotlib.ticker
 import matplotlib.lines
+import matplotlib.transforms
 import matplotlib.pyplot as plt
 
 from common.spec import DT_H, EPISODE_LEN
@@ -56,6 +57,11 @@ ROOT = Path(__file__).resolve().parents[1]
 # trained with another reward (loss-only, w3 != 1) are scored on the same scale.
 _COST = yaml.safe_load(open(ROOT / "configs" / "base.yaml"))["env"]["cost"]
 C_SW, C_V = float(_COST["c_sw"]), float(_COST["c_v"])          # 37.5 $/step, 187.5 $/pu
+# 2026-12-09 (Lu): the Return is the WEIGHTED objective with the base w of base.yaml (the w PPO / SAC /
+# DQN optimise and val_score uses), the same for every method: W_COST * cost + P_SW * switches + P_V * viol.
+W_BASE = [float(x) for x in yaml.safe_load(open(ROOT / "configs" / "base.yaml"))["train"]["w"]]   # [1, 0.5, 1]
+W_COST = W_BASE[0]
+P_SW, P_V = W_BASE[1] * C_SW, W_BASE[2] * C_V                 # weighted prices: 18.75 $/op, 187.5 $/pu
 
 # =============================================================================
 # 1. METHOD NAMES, LABELS AND COLOURS
@@ -71,6 +77,12 @@ METHOD_ORDER = ["rule", "dqn", "ppo_multi", "sac_multi",
 COLORS = {"rule": "#3b3b3b", "dqn": "#cc79a7", "ppo_multi": "#0072b2", "sac_multi": "#d55e00",
           "ppo_single": "#56b4e9", "sac_single": "#e69f00",
           "ppo_noscale": "#009e73", "sac_noscale": "#6b4c9a"}
+# fig_cost_violation ONLY (2026-12-09, Lu): colour = critic variant, SHARED by PPO and SAC
+# (shape tells PPO circle / SAC triangle apart): multi blue, single yellow, no-scale green,
+# loss-only red. Figures that put PPO and SAC in one panel (learning curves, example day,
+# trade-off) keep COLORS above. Validator (all pairs, with DQN pink): lightness, chroma,
+# normal-vision pass; CVD and yellow contrast only WARN.
+VARIANT_COLORS = {"multi": "#0072b2", "single": "#e69f00", "noscale": "#009e73", "loss": "#d55e00"}
 LABELS = {"rule": "Rule-based", "dqn": "DQN", "ppo_multi": "PPO multi", "sac_multi": "SAC multi",
           "ppo_single": "PPO single", "sac_single": "SAC single",
           "ppo_noscale": "PPO no-scale", "sac_noscale": "SAC no-scale"}
@@ -105,6 +117,17 @@ def label(method: str) -> str:
 
 def color(method: str) -> str:
     return COLORS.get(base_method(method), NEUTRAL)
+
+
+def variant_color(method: str) -> str:
+    """Colour by critic variant, same for PPO and SAC (fig_cost_violation only).
+    Examples: 'ppo_multi' / 'sac_multi' -> blue, 'sac_multi_loss' -> red, 'rule' -> grey"""
+    if method.endswith("_loss"):
+        return VARIANT_COLORS["loss"]
+    b = base_method(method)
+    if b.startswith(("ppo_", "sac_")):
+        return VARIANT_COLORS[b.split("_", 1)[1]]
+    return color(method)
 
 
 def linestyle(method: str):
@@ -167,13 +190,13 @@ def daily_metrics(steps: pd.DataFrame) -> pd.DataFrame:
         method sac_multi, seed 0, day 403, cost_usd 5120.4, loss_kwh 498.2,
         curt_kwh 35.0, switch_ops 6, viol_steps_pct 4.2, viol_mag 0.31, v_min 0.962
     where viol_steps_pct = % of the 48 steps with at least one node outside 1 +/- 0.05 pu
-    and   return_usd = -(cost + C_SW * switch_ops + C_V * viol_mag), the unscaled return of
-          reward (1) with w = [1, 1, 1] (= sum of r_vec * reward_scale for cost-reward runs)"""
+    and   return_usd = -(W_COST * cost + P_SW * switch_ops + P_V * viol_mag), the unscaled
+          weighted return of reward (1) with the base w = [1, 0.5, 1] (P_SW = 0.5 * C_SW)"""
     df = steps.copy()
     curt_cols = [c for c in df.columns if c.startswith("p_curt_kw_")]
     df["curt_kw"] = df[curt_cols].sum(axis=1) if curt_cols else 0.0
     df["viol_step"] = (df["n_viol"] > 0).astype(float)
-    df["ret_usd"] = -(df["cost_usd"] + C_SW * df["n_switch"] + C_V * df["viol_mag"])
+    df["ret_usd"] = -(W_COST * df["cost_usd"] + P_SW * df["n_switch"] + P_V * df["viol_mag"])
     g = df.groupby(["method", "seed", "day"])
     out = pd.DataFrame({
         "return_usd": g["ret_usd"].sum(),
@@ -543,7 +566,7 @@ PART_COLORS = {"cost": "#4c6a92", "switch": "#c98a3c", "volt": "#8e6bb0"}   # mu
 
 def fig_return_breakdown(summary, out_dir, feeder):
     """What each method's own Return is made of (Lu, 2026-12-07: no differences to rule-based).
-    Return = -(cost + C_SW * switches + C_V * viol_mag) has only negative terms, so the bars show
+    Return = -(W_COST * cost + P_SW * switches + P_V * viol_mag) has only negative terms, so the bars show
     -Return = cost + switching penalty + voltage penalty, all positive, stacked from 0
     ($/day, shorter = better); the total is written at the bar end, the error bar is the std
     of the Return over seeds.
@@ -552,9 +575,9 @@ def fig_return_breakdown(summary, out_dir, feeder):
     methods = [m for m in ["rule"] + COMPARE_METHODS if m in s.index]
     if not methods:
         return print("  fig_return_breakdown: no runs yet, skipped")
-    parts = [("cost", "Cost", lambda x: x["cost_usd_mean"]),
-             ("switch", "Switching penalty", lambda x: C_SW * x["switch_ops_mean"]),
-             ("volt", "Voltage penalty", lambda x: C_V * x["viol_mag_mean"])]
+    parts = [("cost", "Cost", lambda x: W_COST * x["cost_usd_mean"]),
+             ("switch", "Switching penalty", lambda x: P_SW * x["switch_ops_mean"]),
+             ("volt", "Voltage penalty", lambda x: P_V * x["viol_mag_mean"])]
     fig, ax = plt.subplots(figsize=(9, 0.55 * len(methods) + 1.6))
     y = np.arange(len(methods))[::-1]
     for yi, m in zip(y, methods):
@@ -586,52 +609,81 @@ def fig_return_breakdown(summary, out_dir, feeder):
 def fig_cost_violation(summary, out_dir, feeder):
     """Trade-off plane of all base-setting methods:
         x = voltage violation (pu/day), y = cost + switching penalty ($/day),
-        marker area ~ switching (ops/day).
+        all markers the same size (switching is already inside y).
     With switching folded into y, every point on a dashed line has the SAME Return
-    (y + C_V * x = -Return), so the lines are exact iso-Return lines, labelled with the
-    Return; down-left is better. Loss-only runs are hollow markers, rule-based a square.
+    (y + P_V * x = -Return), so the lines are exact iso-Return lines, labelled with the
+    Return; down-left is better. All markers filled; rule-based a square.
     Example: rule (1.12 pu, 7875 + 844) on the -8931 line; ppo_multi (0.41, 8545 + 146)."""
     s = summary.set_index("method")
     methods = [m for m in ["rule"] + COMPARE_METHODS if m in s.index]
     if len(methods) < 2:
         return print("  fig_cost_violation: needs >= 2 methods, skipped")
-    fig, ax = plt.subplots(figsize=(9, 5.6))
+    with plt.rc_context(BIG_FONT):
+        _draw_cost_violation(s, methods, out_dir)
+
+
+# 2026-12-09 (Lu): cost-violation plots with fonts 2x the paper style, bigger points, axis labels
+# further from the tick labels, legend below in two rows (PPO first row, SAC second row);
+# figure size chosen so the saved PNG keeps the old ~1.6 width : height.
+BIG_FONT = {"font.size": 22, "axes.labelsize": 23, "xtick.labelsize": 21, "ytick.labelsize": 21,
+            "legend.fontsize": 21, "xtick.major.size": 6, "ytick.major.size": 6,
+            "axes.labelpad": 14, "xtick.major.pad": 6, "ytick.major.pad": 6}
+BIG_FIGSIZE = (13.5, 10.5)
+BIG_POINT = 230                        # scatter area (pt^2), ~ legend markersize 15
+LEGEND_ROWS = [["rule", "ppo_multi", "ppo_single", "ppo_noscale", "ppo_multi_loss"],
+               ["dqn", "sac_multi", "sac_single", "sac_noscale", "sac_multi_loss"]]
+
+
+def legend_below(ax, methods):
+    """Legend under the x-axis label: row 1 rule + PPO, row 2 DQN + SAC (a missing method
+    leaves an empty slot, so the rows never shift). Keys filled, coloured by variant_color."""
+    handles, labels = [], []
+    for col in range(len(LEGEND_ROWS[0])):           # matplotlib fills a legend column by column
+        for row in LEGEND_ROWS:
+            m = row[col]
+            if m in methods:
+                handles.append(matplotlib.lines.Line2D(
+                    [], [], linestyle="none", marker=marker(m), markersize=15,
+                    markerfacecolor=variant_color(m), markeredgecolor="white", markeredgewidth=0.8))
+                labels.append(label(m))
+            else:
+                handles.append(matplotlib.lines.Line2D([], [], linestyle="none"))
+                labels.append("")
+    below = ax.transAxes + matplotlib.transforms.ScaledTranslation(0, -1.0, ax.figure.dpi_scale_trans)
+    ax.legend(handles, labels, loc="upper center", bbox_to_anchor=(0.5, 0), bbox_transform=below,
+              ncol=len(LEGEND_ROWS[0]),
+              handlelength=1.0, columnspacing=1.2, handletextpad=0.4, labelspacing=0.5)
+
+
+def _draw_cost_violation(s, methods, out_dir):
+    fig, ax = plt.subplots(figsize=BIG_FIGSIZE)
     xs, ys = [], []
     for m in methods:
         x = s.loc[m]
-        xv, yv = x["viol_mag_mean"], x["cost_usd_mean"] + C_SW * x["switch_ops_mean"]
+        xv, yv = x["viol_mag_mean"], W_COST * x["cost_usd_mean"] + P_SW * x["switch_ops_mean"]
         xs.append(xv)
         ys.append(yv)
-        size = 40 + 9 * x["switch_ops_mean"]
-        hollow = m.endswith("_loss")
         ax.errorbar(xv, yv, xerr=x["viol_mag_std"], yerr=x["cost_usd_std"], fmt="none",
-                    ecolor=color(m), elinewidth=0.8, capsize=0, zorder=2)
-        ax.scatter(xv, yv, s=size, marker=marker(m),
-                   facecolor="white" if hollow else color(m), edgecolor=color(m) if hollow else "white",
-                   linewidth=1.4 if hollow else 1.0, zorder=3, label=label(m))
+                    ecolor=variant_color(m), elinewidth=0.8, capsize=0, zorder=2)
+        ax.scatter(xv, yv, s=BIG_POINT, marker=marker(m),
+                   facecolor=variant_color(m), edgecolor="white", linewidth=1.0, zorder=3, label=label(m))
     xlo, xhi = 0, max(xs) * 1.12
     ylo, yhi = min(ys) - 150, max(ys) + 150
-    rets = np.arange(np.floor(-(max(ys) + C_V * max(xs)) / 250) * 250, -(min(ys)) + 1, 250)
+    rets = np.arange(np.floor(-(max(ys) + P_V * max(xs)) / 250) * 250, -(min(ys)) + 1, 250)
     gx = np.array([xlo, xhi])
     for R in rets:
-        gy = -R - C_V * gx
+        gy = -R - P_V * gx
         ax.plot(gx, gy, color="#c8c8c8", linestyle=(0, (3, 2)), linewidth=0.6, zorder=1)
         xl = xhi * 0.01                                          # left edge: the points sit further right
-        yl = -R - C_V * xl
+        yl = -R - P_V * xl
         if ylo < yl < yhi - 40:
-            ax.annotate(f"R = {R:,.0f}".replace("-", "\u2212"), (xl, yl), fontsize=9.5, color=TEXT2, ha="left", va="bottom")
+            ax.annotate(f"R = {R:,.0f}".replace("-", "\u2212"), (xl, yl), fontsize=19, color=TEXT2, ha="left", va="bottom")
     ax.set_xlim(xlo, xhi)
     ax.set_ylim(ylo, yhi)
     ax.set_xlabel("Voltage violation (pu/day)")
     ax.set_ylabel("Cost + switching penalty ($/day)")
     ax.grid(False)
-    keys = [matplotlib.lines.Line2D([], [], linestyle="none", marker=marker(m), markersize=8,
-                                    markerfacecolor="white" if m.endswith("_loss") else color(m),
-                                    markeredgecolor=color(m) if m.endswith("_loss") else "white",
-                                    markeredgewidth=1.3 if m.endswith("_loss") else 0.8)
-            for m in methods]                                    # equal-size keys (the plot's size = switching)
-    ax.legend(keys, [label(m) for m in methods], loc="upper left", bbox_to_anchor=(1.01, 1.0),
-              labelspacing=0.7)
+    legend_below(ax, methods)
     fig.tight_layout()
     save(fig, out_dir, "fig_cost_violation")
 

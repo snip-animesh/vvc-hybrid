@@ -10,8 +10,7 @@ Output:
     figures/<feeder>/fig_learning_curves.png          DQN vs PPO vs SAC
     figures/<feeder>/fig_ablation_curves_ppo.png      PPO multi vs single vs no-scale
     figures/<feeder>/fig_ablation_curves_sac.png      SAC multi vs single vs no-scale
-    2 x 3 panels: training return | training violation steps | val score (with the
-    model_best.pt step marked) / val cost | val violation steps | val switching
+    1 x 2 panels: training return | val score (with the model_best.pt step marked)
     (figures/ sits next to results/; a tag gets figures/<tag>/, see test_figures.figures_root)
 
 Usage (from the vvc-hybrid folder):
@@ -40,6 +39,7 @@ and train.py calls these same functions, so writer and reader never disagree:
 """
 
 import argparse
+import re
 from pathlib import Path
 
 import numpy as np
@@ -58,6 +58,7 @@ from plots.test_figures import (COLORS, LABELS, MAIN_METHODS, ABLATION_METHODS, 
 ROOT = Path(__file__).resolve().parents[1]
 _CFG = yaml.safe_load(open(ROOT / "configs" / "base.yaml"))
 W_BASE = [float(x) for x in _CFG["train"]["w"]]                  # [1, 0.5, 1]
+REWARD_SCALE = float(_CFG["env"]["reward_scale"])                # 100
 LEARNED_MAIN = [m for m in MAIN_METHODS if m != "rule"]          # dqn, ppo_multi, sac_multi
 RULE_REF = "#b5b5b5"                                             # rule-based reference line (solid, light)
 
@@ -138,6 +139,28 @@ def load_logs(results_root: Path, feeder: str, name: str) -> pd.DataFrame:
         df["seed"] = int(csv.parent.name.replace("seed", ""))
         frames.append(df)
     return pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
+
+
+def weighted_return(df: pd.DataFrame) -> pd.Series:
+    """train_log "return" is the UNWEIGHTED sum of r_vec (term_scale included). Re-weight it
+    per method to what val_score measures: w . (cost-or-loss, C_SW * switches, C_V * viol) / scale,
+    with the run's own w (base w, w[2] from "_w3-<v>") and WITHOUT a "_tsv-<f>" factor.
+    Works from the raw return, so the loss-only first term and power-flow-failure penalties stay in:
+        return_w = return + sum_k (ts_k - w_k) * term_k / scale      (ts = [1, 1, f], w[0] = ts[0] = 1)
+    Example: base run, 10 switches, raw -80.0 -> -80.0 + (1 - 0.5) * 37.5 * 10 / 100 = -78.125 (Lu, 2026-12-09)"""
+    from plots.test_figures import C_SW, C_V
+    out = df["return"].astype(float).copy()
+    for method, idx in df.groupby("method").groups.items():
+        w = list(W_BASE)
+        m = re.search(r"_w3-([0-9.]+)", method)
+        if m:
+            w[2] = float(m.group(1))
+        m = re.search(r"_tsv-([0-9.]+)", method)
+        ts = [1.0, 1.0, float(m.group(1)) if m else 1.0]
+        d = df.loc[idx]
+        out.loc[idx] += ((ts[1] - w[1]) * C_SW * d["n_switch"]
+                         + (ts[2] - w[2]) * C_V * d["viol_mag"].fillna(0.0)) / REWARD_SCALE
+    return out
 
 
 def curve(df: pd.DataFrame, method: str, col: str, smooth: int = 1, n_points: int = 200):
@@ -256,42 +279,33 @@ ABLATION_COLORS = {"multi": "#d7302a", "single": "#e8a800", "noscale": "#2b6cb0"
 
 
 def figure(train, evals, methods, feeder, name, smooth, out_dir, colors=None):
-    """2 x 3 small multiples (each panel has its own y-axis, named by its y label; no titles):
-        training return per day (rolling mean over `smooth` episodes, log axis) | training violation
-        steps per day | val score ($/day)
-        val cost ($/day) | val violation steps (%) | val switching (ops/day)
+    """1 x 2 panels (each has its own y-axis, named by its y label; no titles):
+        training return per day, weighted like val_score (weighted_return; rolling mean over
+        `smooth` episodes, log axis) | val score ($/day)
     The evaluations during training run on the VAL days (train.EVAL_SPLIT), never on test.
-    The evaluation at step 0 (untrained policy) is left out of the val panels.
+    The evaluation at step 0 (untrained policy) is left out of the val panel.
     A dot on each val line marks the step of model_best.pt (lowest val score), i.e. the
     checkpoint whose test numbers are in the tables. Light grey line: rule-based on the same days.
     Example: methods [dqn, ppo_multi, sac_multi] -> fig_learning_curves.png"""
     rule_eval = evals[evals["method"] == "rule"] if not evals.empty else evals
     if not evals.empty:                       # step 0 = untrained policy (score ~30000), would squash the axes
         evals = evals[(evals["method"] == "rule") | (evals["env_step"] > 0)]
-    ref = lambda col: rule_eval[col].mean() if len(rule_eval) else None
     best = {m: best_steps(evals, m) for m in methods}
-    fig, axes = plt.subplots(2, 3, figsize=(12, 6.2), sharex=True)
+    fig, axes = plt.subplots(1, 2, figsize=(9, 3.6), sharex=True)
     ok = [
-        draw_panel(axes[0, 0], train, methods, "return", "Training return (log scale)", smooth, lw=1.3, colors=colors),
-        draw_panel(axes[0, 1], train, methods, "n_viol", "Training violation steps", smooth, lw=1.3, colors=colors),
-        draw_panel(axes[0, 2], evals, methods, "val_score", "Val score ($/day)", 1,
+        draw_panel(axes[0], train, methods, "return_w", "Training return (log scale)", smooth, lw=1.3, colors=colors),
+        draw_panel(axes[1], evals, methods, "val_score", "Val score ($/day)", 1,
                    rule_val_score(rule_eval), best, colors=colors),
-        draw_panel(axes[1, 0], evals, methods, "test_cost_per_day", "Val cost ($/day)", 1,
-                   ref("test_cost_per_day"), best, colors=colors),
-        draw_panel(axes[1, 1], evals, methods, "test_viol_freq", "Val violation steps (%)", 1,
-                   ref("test_viol_freq"), best, colors=colors),
-        draw_panel(axes[1, 2], evals, methods, "test_switch_per_day", "Val switching (ops/day)", 1,
-                   ref("test_switch_per_day"), best, colors=colors),
     ]
     if not any(ok):
         plt.close(fig)
         return print(f"  {name}: no logs for {methods}, skipped")
     if ok[0]:
-        log_axis(axes[0, 0])                                     # training return on a log axis (Lu)
-    for ax in axes[1]:
+        log_axis(axes[0])                                        # training return on a log axis (Lu)
+    for ax in axes:
         ax.set_xlabel("Environment steps")
     handles, labels = [], []
-    for ax in axes.ravel():
+    for ax in axes:
         for h, l in zip(*ax.get_legend_handles_labels()):
             if l not in labels:
                 handles.append(h)
@@ -301,8 +315,7 @@ def figure(train, evals, methods, feeder, name, smooth, out_dir, colors=None):
     labels.append("model_best.pt step")
     fig.legend(handles, labels, loc="lower center", ncol=min(len(labels), 5),
                bbox_to_anchor=(0.5, -0.01))
-    fig.align_ylabels(axes[:, 0])
-    fig.tight_layout(rect=(0, 0.07, 1, 1), w_pad=2.0, h_pad=1.4)
+    fig.tight_layout(rect=(0, 0.12, 1, 1), w_pad=2.0)
     save(fig, out_dir, name)
 
 
@@ -310,6 +323,8 @@ def make_all(results_root: Path, feeder: str, smooth: int = 20, out_dir: Path = 
     style()
     train = load_logs(results_root, feeder, "train_log")
     evals = load_logs(results_root, feeder, "eval_log")
+    if not train.empty:
+        train["return_w"] = weighted_return(train)               # weighted like val_score (Lu, 2026-12-09)
     if train.empty and evals.empty:
         return print(f"no train_log.csv / eval_log.csv under {Path(results_root) / str(feeder)}")
     out_dir = Path(out_dir or figures_root(results_root) / str(feeder))

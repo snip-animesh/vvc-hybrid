@@ -2,7 +2,7 @@
 # 2026-12-07 (npg0): group 4 of experiment_plan.md, term-scale invariance, tag b2, 13-bus, seed 0 only.
 #   {sac,ppo}_{multi,single,noscale}_tsv-{4,0.25} -> 12 runs (f = 1 is the group-1 run in results/b2/13)
 # GPUs 0, 1, 3 only (Lu: do not use GPU 2). PPO 600k steps, SAC 300k.
-# Prints the sigma-floor check first (floor kept at 0.01, Lu 2026-12-07), then trains, then test + val eval
+# Prints the sigma-floor check first (floor kept at 0.01, Lu 2026-12-07), then trains, then test eval
 # of the new runs and tables/figures of all of results/b2 -> figures/b2/13.
 # Usage (from the project root): nohup bash scripts/run_b2_tsv_s0_13.sh > logs/b2/13/queue_tsv_s0.out 2>&1 &
 set -u
@@ -51,8 +51,6 @@ wait
 echo "$(date '+%F %T') TRAINING DONE"
 
 python evaluate.py --tag $TAG --feeder 13 --jobs 8 --method "${METHODS[@]}"
-python evaluate.py --tag $TAG --feeder 13 --jobs 8 --split val --method "${METHODS[@]}"
 python -m plots.test_figures --feeder 13 --results results/$TAG
-python -m plots.test_figures --feeder 13 --results results/$TAG --split val
 python -m plots.train_curves --feeder 13 --results results/$TAG
 echo "$(date '+%F %T') ALL DONE"

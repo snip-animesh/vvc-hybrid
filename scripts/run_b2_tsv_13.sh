@@ -4,7 +4,7 @@
 #   {ppo,sac}_{multi,single,noscale}_tsv-{4,0.25} x seeds 0-2 = 36 runs. PPO 600k, SAC 300k steps.
 #   References (f = 1): the phase-1 runs of the same methods; the w3 sweep (phase 2) for single / noscale.
 # Waits for "ALL DONE" of scripts/run_b2_13.sh, prints the sigma-floor check (late-training sigma of the
-# b2 sac_multi / ppo_multi runs), trains SAC first, then test + val eval and tables -> figures/b2/13.
+# b2 sac_multi / ppo_multi runs), trains SAC first, then test eval and tables -> figures/b2/13.
 # Usage (from the project root): nohup bash scripts/run_b2_tsv_13.sh > logs/b2/13/queue_tsv.out 2>&1 &
 set -u
 cd "$(dirname "$0")/.."
@@ -48,7 +48,6 @@ while pgrep -f "python train.py .*--tag $TAG" > /dev/null; do sleep 60; done
 echo "$(date '+%F %T') TSV TRAINING DONE"
 
 python evaluate.py --tag $TAG --feeder 13 --jobs 8 --method "${TSV[@]}"
-python evaluate.py --tag $TAG --feeder 13 --jobs 8 --split val --method "${TSV[@]}"
 python -m plots.test_figures --feeder 13 --results results/$TAG
 python -m plots.train_curves --feeder 13 --results results/$TAG
 echo "$(date '+%F %T') TSV ALL DONE"

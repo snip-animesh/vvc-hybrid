@@ -4,7 +4,7 @@
 #   ablation: ppo,sac _single / _noscale / _multi_loss
 # GPUs 0, 1, 3 only (Lu: do not use GPU 2). PPO 600k steps, SAC / DQN 300k.
 # Every run saves model.pt / model_best.pt / logs as train.py does (results/b2/13, logs/b2/13).
-# After all training: test + val eval, tables/figures -> figures/b2/13.   "ALL DONE"
+# After all training: test eval, tables/figures -> figures/b2/13.   "ALL DONE"
 # Usage (from the project root): nohup bash scripts/run_b2_s0_13.sh > logs/b2/13/queue_s0.out 2>&1 &
 set -u
 cd "$(dirname "$0")/.."
@@ -35,7 +35,6 @@ echo "$(date '+%F %T') TRAINING DONE"
 
 ALL=(rule "${METHODS[@]}")
 python evaluate.py --tag $TAG --feeder 13 --jobs 8 --method "${ALL[@]}"
-python evaluate.py --tag $TAG --feeder 13 --jobs 8 --split val --method "${ALL[@]}"
 python -m plots.test_figures --feeder 13 --results results/$TAG
 python -m plots.train_curves --feeder 13 --results results/$TAG
 echo "$(date '+%F %T') ALL DONE"
